@@ -1,16 +1,17 @@
 use std::{path::PathBuf, sync::Arc};
 use api::{
-    ColorU, FontInstanceFlags, FontInstanceKey, FontKey, FontRenderMode, FontTemplate,
-    GlyphDimensions, NativeFontHandle,
+    ColorU, FontInstanceFlags, FontInstanceKey, FontKey, FontLCDFilter, FontRenderMode,
+    FontTemplate, GlyphDimensions, NativeFontHandle,
 };
+use api::FontInstancePlatformOptions;
 use memmap2::Mmap;
 use skrifa::bitmap::{BitmapData, BitmapFormat, BitmapStrikes, Origin};
 use skrifa::charmap::Charmap;
 use skrifa::instance::Location;
 use skrifa::metrics::GlyphMetrics;
 use skrifa::outline::{
-    DrawSettings, Engine, HintingInstance, HintingOptions, OutlineGlyphCollection, OutlinePen,
-    SmoothMode, Target,
+    DrawSettings, Engine, HintingInstance, HintingOptions, OutlineGlyphCollection,
+    OutlineGlyphFormat, OutlinePen, SmoothMode, Target,
 };
 use skrifa::prelude::{LocationRef, Size};
 use skrifa::raw::{FileRef, TableProvider as _};
@@ -20,10 +21,86 @@ use vello_cpu::peniko;
 use vello_cpu::{PaintType, PixmapMut, RenderContext, RenderSettings, Resources};
 use yoke::{Yoke, Yokeable};
 
+use crate::gamma_lut::{ColorLut, GammaLut};
 use crate::{
     FastHashMap, FontInstance, GlyphFormat, GlyphKey, GlyphRasterError, GlyphRasterResult,
     RasterizedGlyph,
 };
+
+/// The taps of the five-tap filter that FreeType puts over the subpixels of an
+/// LCD glyph (`FT_LCD_FILTER_DEFAULT` and `FT_LCD_FILTER_LIGHT`), in 1/256.
+/// `None` means no filter. FreeType's legacy filter is not a five-tap one;
+/// like the FreeType backend, which falls back to the default filter when the
+/// library cannot give the legacy one, this uses the default for it.
+fn lcd_filter_taps(filter: FontLCDFilter) -> Option<[u32; 5]> {
+    match filter {
+        FontLCDFilter::None => None,
+        FontLCDFilter::Default | FontLCDFilter::Legacy => Some([0x08, 0x4D, 0x56, 0x4D, 0x08]),
+        FontLCDFilter::Light => Some([0x00, 0x55, 0x56, 0x55, 0x00]),
+    }
+}
+
+/// Turns the coverage of a glyph drawn at three times the resolution (across
+/// the stripes, `raster` is RGBA8 of white) into the pixels of an LCD glyph:
+/// BGRA8 with a coverage per channel and the largest of them as alpha, as
+/// WebRender takes them from FreeType.
+fn lcd_pixels(
+    raster: &[u8],
+    out: &mut [u8],
+    width: usize,
+    height: usize,
+    vertical: bool,
+    bgr: bool,
+    filter: FontLCDFilter,
+) {
+    let taps = lcd_filter_taps(filter);
+    // The coverage of the subpixel `i` of the line `line`, filtered along the
+    // line. A line is a row of the glyph, or a column of it when vertical.
+    let (lines, subpixels) = if vertical { (width, height * 3) } else { (height, width * 3) };
+    let coverage = |line: usize, i: usize| -> u32 {
+        let at = |i: usize| -> u32 {
+            let index = if vertical {
+                (i * width + line) * 4
+            } else {
+                (line * subpixels + i) * 4
+            };
+            raster[index + 3] as u32
+        };
+        match taps {
+            None => at(i),
+            Some(taps) => {
+                let mut sum = 0;
+                for (k, tap) in taps.iter().enumerate() {
+                    // Tap `k` is at the distance `k - 2`; beyond the glyph it
+                    // finds nothing.
+                    let j = i as isize + k as isize - 2;
+                    if j >= 0 && (j as usize) < subpixels {
+                        sum += tap * at(j as usize);
+                    }
+                }
+                (sum >> 8).min(255)
+            }
+        }
+    };
+    for line in 0..lines {
+        for p in 0..subpixels / 3 {
+            let (mut r, g, mut b) = (
+                coverage(line, 3 * p) as u8,
+                coverage(line, 3 * p + 1) as u8,
+                coverage(line, 3 * p + 2) as u8,
+            );
+            if bgr {
+                std::mem::swap(&mut r, &mut b);
+            }
+            let (x, y) = if vertical { (line, p) } else { (p, line) };
+            let dst = (y * width + x) * 4;
+            out[dst] = b;
+            out[dst + 1] = g;
+            out[dst + 2] = r;
+            out[dst + 3] = r.max(g).max(b);
+        }
+    }
+}
 
 
 /// Resolve the hinting settings for a font instance, following the same
@@ -33,7 +110,10 @@ use crate::{
 /// italics. Returns `None` when hinting is disabled, otherwise the
 /// options along with a small tag for use in the hinting-instance cache
 /// key.
-fn hinting_options(font: &FontInstance) -> Option<(HintingOptions, u32)> {
+fn hinting_options(
+    font: &FontInstance,
+    outline_format: Option<OutlineGlyphFormat>,
+) -> Option<(HintingOptions, u32)> {
     // Disable hinting if there is a non-axis-aligned transform.
     if font.synthetic_italics.is_enabled() ||
         ((font.transform.scale_x != 0.0 || font.transform.scale_y != 0.0) &&
@@ -68,6 +148,15 @@ fn hinting_options(font: &FontInstance) -> Option<(HintingOptions, u32)> {
         Engine::Auto(None)
     } else if font.flags.contains(FontInstanceFlags::NO_AUTOHINT) {
         Engine::Interpreter
+    } else if matches!(target, Target::Smooth { mode: SmoothMode::Light, .. }) &&
+        outline_format == Some(OutlineGlyphFormat::Glyf)
+    {
+        // FreeType hints with its automatic hinter whatever the font's own
+        // instructions are when the target is light, unless the driver
+        // hints lightly itself, as the one for PostScript outlines does
+        // (FT_Load_Glyph: `FT_DRIVER_HINTS_LIGHTLY`). Skrifa's fallback
+        // rule would run the TrueType instructions of a font that has any.
+        Engine::Auto(None)
     } else {
         Engine::AutoFallback
     };
@@ -280,6 +369,7 @@ pub struct FontContext {
     font_cache: FastHashMap<FontKey, CachedFont>,
     hinting_instance_cache: FastHashMap<(FontInstanceKey, u32, u32), Option<HintingInstance>>,
     location_cache: FastHashMap<FontInstanceKey, Location>,
+    gamma_luts: FastHashMap<(i16, i16), GammaLut>,
     // Scratch state reused between glyphs to avoid per-glyph allocations.
     render_context: RenderContext,
     resources: Resources,
@@ -327,6 +417,7 @@ impl FontContext {
             font_cache: Default::default(),
             hinting_instance_cache: Default::default(),
             location_cache: Default::default(),
+            gamma_luts: Default::default(),
             render_context: RenderContext::new_with(0, 0, render_settings),
             resources: Resources::new(),
             scratch_path: BezPath::new(),
@@ -340,9 +431,9 @@ impl FontContext {
     }
 
     pub fn prepare_font(font: &mut FontInstance) {
-        // Subpixel AA (LCD) rendering is not supported yet; fall back to
-        // grayscale alpha so WebRender does not expect per-channel coverage.
-        font.disable_subpixel_aa();
+        let preblend_enabled = font
+            .platform_options
+            .map_or(false, |o| o.gamma >= 0 || o.enhanced_contrast > 0);
         match font.render_mode {
             FontRenderMode::Mono => {
                 // In mono mode the color of the font is irrelevant.
@@ -350,9 +441,21 @@ impl FontContext {
                 // Subpixel positioning is disabled in mono mode.
                 font.disable_subpixel_position();
             }
-            FontRenderMode::Alpha | FontRenderMode::Subpixel => {
-                // We produce coverage in all channels, so color is unused.
-                font.color = ColorU::new(0xFF, 0xFF, 0xFF, 0xFF);
+            FontRenderMode::Alpha => {
+                if preblend_enabled {
+                    font.color = font.color.luminance_color().quantize();
+                } else {
+                    // Color is unused if there is no preblend.
+                    font.color = ColorU::new(0xFF, 0xFF, 0xFF, 0xFF);
+                }
+            }
+            FontRenderMode::Subpixel => {
+                if preblend_enabled {
+                    font.color = font.color.quantize();
+                } else {
+                    // Color is unused if there is no preblend.
+                    font.color = ColorU::new(0xFF, 0xFF, 0xFF, 0xFF);
+                }
             }
         }
     }
@@ -495,7 +598,7 @@ impl FontContext {
         // Hinting instances are cached per (instance, size, options), since
         // the effective size depends on the transform scale and the options
         // on the render mode.
-        let hinting_instance = match hinting_options(font_instance) {
+        let hinting_instance = match hinting_options(font_instance, parsed.outlines.format()) {
             Some((options, options_tag)) => self
                 .hinting_instance_cache
                 .entry((
@@ -537,13 +640,16 @@ impl FontContext {
 
         // Synthetic bold: fatten the outline like FreeType's
         // mozilla_glyphslot_embolden_less (half of FT_GlyphSlot_Embolden's
-        // strength): the glyph grows by size/48 px in each axis, i.e. an
-        // expansion radius of size/96 px per side, and the advance grows by
-        // the same total amount.
+        // strength). FT_Outline_Embolden moves every point outwards by half
+        // the strength and then moves the whole outline by that half, so the
+        // glyph keeps its left and bottom edges and grows by the strength to
+        // the right and the top. The advance grows by the strength as well.
         if font_instance.flags.contains(FontInstanceFlags::SYNTHETIC_BOLD) {
             let strength = req_size * y_scale / 48.0;
             let radius = strength * 0.5;
             path = expand_path(&path, Diagonal2::new(radius, radius), Join::Miter, 4.0, 0.1);
+            // The path is y-down: "the top" is smaller y.
+            path.apply_affine(Affine::translate((radius, -radius)));
             advance += strength as f32;
         }
 
@@ -557,7 +663,7 @@ impl FontContext {
         // The path is in y-down coordinates with the origin at the baseline.
         // Round outward to device pixel boundaries.
         let bounds = path.bounding_box();
-        let (min_x, max_x, min_y, max_y) = if bounds.is_zero_area() {
+        let (mut min_x, mut max_x, mut min_y, mut max_y) = if bounds.is_zero_area() {
             (0, 0, 0, 0)
         } else {
             (
@@ -567,6 +673,20 @@ impl FontContext {
                 bounds.y1.ceil() as i32,
             )
         };
+
+        // Subpixel rendering filters across neighbouring subpixels, which
+        // spreads the glyph by up to a pixel on each side along the direction
+        // of the stripes. FreeType's backend adds the pixel whether or not
+        // the filter is on, and so does this one.
+        if font_instance.render_mode == FontRenderMode::Subpixel && max_x > min_x && max_y > min_y {
+            if font_instance.flags.contains(FontInstanceFlags::LCD_VERTICAL) {
+                min_y -= 1;
+                max_y += 1;
+            } else {
+                min_x -= 1;
+                max_x += 1;
+            }
+        }
 
         let dimensions = GlyphDimensions {
             advance,
@@ -759,8 +879,18 @@ impl FontContext {
         let width = dimensions.width as u16 + 2 * padding;
         let height = dimensions.height as u16 + 2 * padding;
 
+        // Subpixel rendering draws the glyph at three times the resolution
+        // along the stripes, filters it, and gives each channel one third.
+        let lcd = font_instance.render_mode == FontRenderMode::Subpixel;
+        let lcd_vertical = lcd && font_instance.flags.contains(FontInstanceFlags::LCD_VERTICAL);
+        let (sx, sy, raster_width, raster_height) = match (lcd, lcd_vertical) {
+            (false, _) => (1, 1, width, height),
+            (true, false) => (3, 1, width * 3, height),
+            (true, true) => (1, 3, width, height * 3),
+        };
+
         let render_context = &mut self.render_context;
-        render_context.reset_and_resize(width, height);
+        render_context.reset_and_resize(raster_width, raster_height);
 
         // Render white coverage; the actual text color is applied by
         // WebRender's shaders when compositing the glyph from the atlas.
@@ -768,21 +898,55 @@ impl FontContext {
 
         // Position the path so that its bounding box lands exactly on the
         // pixmap: translate by (-left, top), i.e. by (-min_x, -min_y),
-        // plus the padding border.
-        render_context.set_transform(Affine::translate((
-            (padding as i32 - dimensions.left) as f64,
-            (padding as i32 + dimensions.top) as f64,
-        )));
+        // plus the padding border, then scale up for subpixel rendering.
+        let tx = (padding as i32 - dimensions.left) as f64;
+        let ty = (padding as i32 + dimensions.top) as f64;
+        render_context.set_transform(Affine::new([
+            sx as f64, 0.0, 0.0, sy as f64, tx * sx as f64, ty * sy as f64,
+        ]));
         render_context.fill_path(&glyph.path);
         render_context.flush();
 
-        let mut buffer = vec![0; width as usize * height as usize * 4];
+        let mut raster = vec![0; raster_width as usize * raster_height as usize * 4];
         render_context.render(
-            PixmapMut::new(width, height, &mut buffer).unwrap(),
+            PixmapMut::new(raster_width, raster_height, &mut raster).unwrap(),
             &mut self.resources,
         );
 
         self.scratch_path = glyph.path;
+
+        // The pixels of WebRender's glyph formats: BGRA8, premultiplied.
+        let mut buffer = vec![0u8; width as usize * height as usize * 4];
+        let glyph_format;
+        if lcd {
+            let lcd_filter = font_instance
+                .platform_options
+                .unwrap_or_default()
+                .lcd_filter;
+            let subpixel_bgr = font_instance.flags.contains(FontInstanceFlags::SUBPIXEL_BGR);
+            lcd_pixels(
+                &raster,
+                &mut buffer,
+                width as usize,
+                height as usize,
+                lcd_vertical,
+                subpixel_bgr,
+                lcd_filter,
+            );
+            glyph_format = font_instance.get_subpixel_glyph_format();
+        } else if font_instance.render_mode == FontRenderMode::Mono {
+            // Without anti-aliasing: a pixel is in the glyph if more than
+            // half of it is covered.
+            for (src, dst) in raster.chunks_exact(4).zip(buffer.chunks_exact_mut(4)) {
+                dst.fill(if src[3] >= 128 { 0xFF } else { 0 });
+            }
+            glyph_format = font_instance.get_alpha_glyph_format();
+        } else {
+            buffer = raster;
+            glyph_format = font_instance.get_alpha_glyph_format();
+        }
+
+        Self::gamma_correct_pixels(font_instance, &mut self.gamma_luts, &mut buffer, glyph_format);
 
         Ok(RasterizedGlyph {
             top: (dimensions.top + padding as i32) as f32,
@@ -792,10 +956,53 @@ impl FontContext {
             // The transform (including scale) is fully baked into the
             // rasterized outline.
             scale: 1.0,
-            format: GlyphFormat::Alpha,
+            format: glyph_format,
             bytes: buffer,
             is_packed_glyph: false,
         })
+    }
+
+    /// Applies the gamma and contrast that the font instance asks for, as the
+    /// FreeType backend does.
+    fn gamma_correct_pixels(
+        font: &FontInstance,
+        gamma_luts: &mut FastHashMap<(i16, i16), GammaLut>,
+        pixels: &mut Vec<u8>,
+        glyph_format: GlyphFormat,
+    ) {
+        let FontInstancePlatformOptions { gamma, enhanced_contrast, .. } =
+            font.platform_options.unwrap_or_default();
+
+        if gamma < 0 && enhanced_contrast <= 0 {
+            return;
+        }
+
+        match glyph_format {
+            GlyphFormat::ColorBitmap | GlyphFormat::Bitmap => return,
+            _ => {}
+        }
+
+        let gamma = gamma.min(400);
+        let enhanced_contrast = enhanced_contrast.clamp(0, 100);
+        let g = if gamma < 0 { 1.0 } else { gamma as f32 / 100.0 };
+        let c = enhanced_contrast as f32 / 100.0;
+
+        if gamma_luts.len() > 4 {
+            gamma_luts.clear();
+        }
+        let gamma_lut = gamma_luts
+            .entry((gamma, enhanced_contrast))
+            .or_insert_with(|| GammaLut::new(c, g, g));
+
+        match font.render_mode {
+            FontRenderMode::Alpha => {
+                gamma_lut.preblend_grayscale(pixels, font.color);
+            }
+            FontRenderMode::Subpixel => {
+                gamma_lut.preblend(pixels, font.color);
+            }
+            _ => {}
+        }
     }
 
     /// Package a decoded embedded bitmap as a rasterized glyph at the
