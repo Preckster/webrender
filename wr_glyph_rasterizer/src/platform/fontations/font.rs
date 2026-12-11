@@ -9,8 +9,8 @@ use skrifa::charmap::Charmap;
 use skrifa::instance::Location;
 use skrifa::metrics::GlyphMetrics;
 use skrifa::outline::{
-    DrawSettings, Engine, HintingInstance, HintingOptions, OutlineGlyphCollection, OutlinePen,
-    SmoothMode, Target,
+    DrawSettings, Engine, HintingInstance, HintingOptions, OutlineGlyphCollection,
+    OutlineGlyphFormat, OutlinePen, SmoothMode, Target,
 };
 use skrifa::prelude::{LocationRef, Size};
 use skrifa::raw::{FileRef, TableProvider as _};
@@ -33,7 +33,10 @@ use crate::{
 /// italics. Returns `None` when hinting is disabled, otherwise the
 /// options along with a small tag for use in the hinting-instance cache
 /// key.
-fn hinting_options(font: &FontInstance) -> Option<(HintingOptions, u32)> {
+fn hinting_options(
+    font: &FontInstance,
+    outline_format: Option<OutlineGlyphFormat>,
+) -> Option<(HintingOptions, u32)> {
     // Disable hinting if there is a non-axis-aligned transform.
     if font.synthetic_italics.is_enabled() ||
         ((font.transform.scale_x != 0.0 || font.transform.scale_y != 0.0) &&
@@ -68,6 +71,15 @@ fn hinting_options(font: &FontInstance) -> Option<(HintingOptions, u32)> {
         Engine::Auto(None)
     } else if font.flags.contains(FontInstanceFlags::NO_AUTOHINT) {
         Engine::Interpreter
+    } else if matches!(target, Target::Smooth { mode: SmoothMode::Light, .. }) &&
+        outline_format == Some(OutlineGlyphFormat::Glyf)
+    {
+        // FreeType hints with its automatic hinter whatever the font's own
+        // instructions are when the target is light, unless the driver
+        // hints lightly itself, as the one for PostScript outlines does
+        // (FT_Load_Glyph: `FT_DRIVER_HINTS_LIGHTLY`). Skrifa's fallback
+        // rule would run the TrueType instructions of a font that has any.
+        Engine::Auto(None)
     } else {
         Engine::AutoFallback
     };
@@ -495,7 +507,7 @@ impl FontContext {
         // Hinting instances are cached per (instance, size, options), since
         // the effective size depends on the transform scale and the options
         // on the render mode.
-        let hinting_instance = match hinting_options(font_instance) {
+        let hinting_instance = match hinting_options(font_instance, parsed.outlines.format()) {
             Some((options, options_tag)) => self
                 .hinting_instance_cache
                 .entry((
