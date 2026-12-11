@@ -549,13 +549,16 @@ impl FontContext {
 
         // Synthetic bold: fatten the outline like FreeType's
         // mozilla_glyphslot_embolden_less (half of FT_GlyphSlot_Embolden's
-        // strength): the glyph grows by size/48 px in each axis, i.e. an
-        // expansion radius of size/96 px per side, and the advance grows by
-        // the same total amount.
+        // strength). FT_Outline_Embolden moves every point outwards by half
+        // the strength and then moves the whole outline by that half, so the
+        // glyph keeps its left and bottom edges and grows by the strength to
+        // the right and the top. The advance grows by the strength as well.
         if font_instance.flags.contains(FontInstanceFlags::SYNTHETIC_BOLD) {
             let strength = req_size * y_scale / 48.0;
             let radius = strength * 0.5;
             path = expand_path(&path, Diagonal2::new(radius, radius), Join::Miter, 4.0, 0.1);
+            // The path is y-down: "the top" is smaller y.
+            path.apply_affine(Affine::translate((radius, -radius)));
             advance += strength as f32;
         }
 
