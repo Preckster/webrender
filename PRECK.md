@@ -25,7 +25,10 @@ licence.
 
 - `preck-0.70` is the default branch. It starts at the commit
   `d399b904fdce7bab553fb6514204790155a7fb07` ("Bump version to 0.70.1", the tip
-  of WebRender's branch `0.70`), with our commits on top.
+  of WebRender's branch `0.70`), with our commits on top. Its first state, up
+  to the topic `fast-transform-serde`, was pushed when the repository was made;
+  every later change comes in a pull request of this repository, merged with a
+  merge commit.
 - The branch only moves forward: no forced pushes and no deletion, so that
   every commit that the browser has pinned stays reachable.
 - A new release of WebRender gets a new branch, for example `preck-0.71`, cut
