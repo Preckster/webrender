@@ -19,8 +19,8 @@ const NEARLY_ZERO: f32 = 1.0 / 4096.0;
 //           way the current spatial tree works.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, MallocSizeOf, PartialEq)]
-#[cfg_attr(feature = "serialize", derive(Serialize))]
-#[cfg_attr(feature = "deserialize", derive(Deserialize))]
+#[derive(Serialize)]
+#[derive(Deserialize)]
 pub struct ScaleOffset {
     pub scale: euclid::Vector2D<f32, euclid::UnknownUnit>,
     pub offset: euclid::Vector2D<f32, euclid::UnknownUnit>,
@@ -272,8 +272,8 @@ impl ScaleOffset {
 /// An enum that tries to avoid expensive transformation matrix calculations
 /// when possible when dealing with non-perspective axis-aligned transformations.
 #[derive(Debug, MallocSizeOf)]
-#[cfg_attr(feature = "serialize", derive(Serialize))]
-#[cfg_attr(feature = "deserialize", derive(Deserialize))]
+#[derive(Serialize)]
+#[derive(Deserialize)]
 pub enum FastTransform<Src, Dst> {
     /// A simple offset, which can be used without doing any matrix math.
     Offset(Vector2D<f32, Src>),
