@@ -1,3 +1,5 @@
+> **This repository is a fork of WebRender, not WebRender, and not affiliated with it.** It carries a few changes for the browser in [`Preckster/project-sisu`](https://github.com/Preckster/project-sisu). Read [`PRECK.md`](PRECK.md) first. For WebRender itself, go to <https://github.com/servo/webrender>.
+
 # WebRender
 
 [![Version](https://img.shields.io/crates/v/webrender.svg)](https://crates.io/crates/webrender)

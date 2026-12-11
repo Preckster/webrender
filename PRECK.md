@@ -1,0 +1,68 @@
+# This repository is a fork of WebRender
+
+This is **not the WebRender project**, and it is **not affiliated with it**. It
+is a fork of [`servo/webrender`](https://github.com/servo/webrender), kept so
+that the browser in
+[`Preckster/project-sisu`](https://github.com/Preckster/project-sisu) can
+depend on a version of WebRender that draws glyphs with Skrifa instead of
+FreeType. If you want WebRender, use WebRender:
+<https://github.com/servo/webrender>.
+
+The reasons for having a fork, and how the browser depends on it, are in the
+plan `docs/design/fonts-skrifa.md` (step 4 and question 1) in
+`Preckster/project-sisu`.
+
+## Licences
+
+WebRender's licence applies here unchanged: the Mozilla Public License 2.0
+(`LICENSE`, exactly as in WebRender). WebRender's authors keep the credit for
+their work: the history of WebRender up to its release 0.70.1 is in this
+repository as it was, and the commits that we took from Servo's branch keep
+their authors. Our own changes in this repository are offered under the same
+licence.
+
+## Branches
+
+- `preck-0.70` is the default branch. It starts at the commit
+  `d399b904fdce7bab553fb6514204790155a7fb07` ("Bump version to 0.70.1", the tip
+  of WebRender's branch `0.70`), with our commits on top.
+- The branch only moves forward: no forced pushes and no deletion, so that
+  every commit that the browser has pinned stays reachable.
+- A new release of WebRender gets a new branch, for example `preck-0.71`, cut
+  from that release. Each topic that is still needed is applied to it again.
+  The old branch stays.
+- `upstream-fontations` is a copy of Servo's branch `fontations` of
+  `servo/webrender` as it was on 11 December 2026 (tip
+  `786574021ae0ab85bdf157f11459e6077f688281`), kept so that the work that we
+  took does not depend on that branch staying where it is. We do not change it.
+
+## Rules for changes
+
+- A change reaches `preck-*` only through a pull request in this repository,
+  reviewed before it is merged. The pull request of the browser that moves the
+  pin says which tests of the browser were run.
+- **One topic per change.** A topic has a short name, and every commit of it
+  starts its subject with that name in square brackets, for example
+  `[fontations-update] Update the rasteriser to Skrifa 0.49`. Every commit is
+  signed off (`git commit -s`).
+- `git log --oneline d399b904f..preck-0.70` lists our changes, and
+  `git diff d399b904f..preck-0.70` is the whole difference from WebRender
+  0.70.1.
+- Edits to WebRender's own files are kept small: no reformatting, no renaming,
+  no moving. New code goes into new files where the change allows it.
+- A commit that starts or ends a topic changes that topic's row below in the
+  same commit.
+- Nothing is opened, commented on or reacted to in any repository of the
+  Servo or WebRender projects from here, and nothing is offered to them, unless
+  the owner of this repository has decided so.
+
+## Topics
+
+States: *ours only* (nobody has been asked), *not offered*, *offered*, *taken
+from upstream*, *dropped*.
+
+| Topic | What it does | Why we need it | Servo's project on the same subject | State |
+| --- | --- | --- | --- | --- |
+| `github` | Removes WebRender's `.github` directory, with its workflows. | Workflows that arrive with another project's files would run here. | None. Ours by nature. | ours only; never offered |
+| `preck` | Adds this file, and a notice at the top of `README.md` that points to it. | So that nobody mistakes this repository for WebRender. | None. Ours by nature. | ours only; never offered |
+| `fontations` | The ten commits of Servo's branch `fontations` of `servo/webrender` (by Nico Burns), applied one by one on 0.70.1 with `git cherry-pick -x` (each message names its original commit): a glyph rasteriser `wr_glyph_rasterizer/src/platform/fontations/font.rs` behind a Cargo feature `fontations` (subpixel positions, hinting options, transforms, synthetic bold and slant, variations, embedded bitmaps `sbix`, `CBDT` and `EBDT`), and `FastTransform` moved from `webrender` to `webrender_api` (`webrender::FastTransform` is still there as a re-export). Unchanged except for the prefix on each subject. | WebRender 0.70.1 draws glyphs with FreeType only. This is the work that Servo's tracking issue 33482 lists as "Add `skrifa` backend to `wr_glyph_rasterizer`", and the starting point that the plan chose. | The branch is Servo's. It is not merged and has no pull request. | taken from upstream (unmerged) |
