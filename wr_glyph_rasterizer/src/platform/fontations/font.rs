@@ -1,7 +1,7 @@
 use std::{path::PathBuf, sync::Arc};
 use api::{
-    ColorU, FontInstanceFlags, FontInstanceKey, FontKey, FontRenderMode, GlyphDimensions,
-    NativeFontHandle,
+    ColorU, FontInstanceFlags, FontInstanceKey, FontKey, FontRenderMode, FontTemplate,
+    GlyphDimensions, NativeFontHandle,
 };
 use memmap2::Mmap;
 use skrifa::bitmap::{BitmapData, BitmapFormat, BitmapStrikes, Origin};
@@ -375,6 +375,30 @@ impl FontContext {
     }
     pub fn delete_font(&mut self, font_key: &FontKey) {
         self.font_cache.remove(font_key);
+    }
+
+    /// Whether the font described by `template` has embedded bitmap strikes
+    /// (`sbix`, `CBDT` or `EBDT`). The `EMBEDDED_BITMAPS` instance flag cannot
+    /// tell this: on Linux it only reflects a Fontconfig preference and is set
+    /// for ordinary outline fonts too.
+    pub fn has_bitmap_strikes(template: &FontTemplate) -> bool {
+        fn has_strikes(data: &[u8], index: u32) -> bool {
+            skrifa::FontRef::from_index(data, index)
+                .map(|font| BitmapStrikes::new(&font).format().is_some())
+                .unwrap_or(false)
+        }
+        match template {
+            FontTemplate::Raw(bytes, index) => has_strikes(bytes, *index),
+            FontTemplate::Native(handle) => {
+                let Ok(file) = std::fs::File::open(&handle.path) else {
+                    return false;
+                };
+                match unsafe { Mmap::map(&file) } {
+                    Ok(mapped) => has_strikes(&mapped, handle.index),
+                    Err(_) => false,
+                }
+            }
+        }
     }
 
     // Methods
