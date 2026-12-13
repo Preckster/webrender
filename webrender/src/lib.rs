@@ -8,9 +8,6 @@ A GPU based renderer for the web.
 It serves as an experimental render backend for [Servo](https://servo.org/),
 but it can also be used as such in a standalone application.
 
-# External dependencies
-WebRender currently depends on [FreeType](https://www.freetype.org/)
-
 # Api Structure
 The main entry point to WebRender is the [`crate::Renderer`].
 
