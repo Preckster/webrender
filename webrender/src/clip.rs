@@ -2312,6 +2312,10 @@ fn add_clip_node_to_current_chain(
 }
 
 #[cfg(test)]
+#[path = "clip_mask_kind_tests.rs"]
+mod mask_kind_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use super::projected_rect_contains;

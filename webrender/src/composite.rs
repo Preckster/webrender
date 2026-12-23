@@ -1964,3 +1964,7 @@ impl Occluders {
         area
     }
 }
+
+#[cfg(test)]
+#[path = "composite_plane_kind_tests.rs"]
+mod plane_kind_tests;
