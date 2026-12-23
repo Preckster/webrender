@@ -126,6 +126,8 @@ mod scene_building;
 mod screen_capture;
 mod segment;
 mod spatial_node;
+#[cfg(test)]
+mod sticky_pipeline_tests;
 mod surface;
 mod texture_pack;
 mod texture_cache;
