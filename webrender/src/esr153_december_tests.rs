@@ -66,7 +66,7 @@ fn nine_patch_never_reads_outside_its_image() {
         for source in nine_patch_sources(10, 10, slice) {
             assert!(
                 source.iter().all(|edge| (0.0 ..= 1.0).contains(edge)),
-                "{slice:?} reads {source:?}",
+                "{:?} reads {:?}", slice, source,
             );
         }
     }

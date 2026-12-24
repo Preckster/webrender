@@ -17,7 +17,7 @@ use crate::resource_cache::{CachedImageData, ImageGeneration};
 fn surface_is_made(kinds: [ImageBufferKind; 3]) -> bool {
     let mut resource_cache = ResourceCache::new_for_testing();
     let mut image_dependencies = [ImageDependency::INVALID; 3];
-    for (i, kind) in kinds.into_iter().enumerate() {
+    for (i, &kind) in kinds.iter().enumerate() {
         let key = ImageKey::new(IdNamespace(1), i as u32 + 1);
         resource_cache.add_image_template(
             key,
