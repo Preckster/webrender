@@ -9,6 +9,7 @@
 use api::units::*;
 use crate::box_shadow::BLUR_SAMPLE_SCALE;
 use crate::command_buffer::{CommandBufferBuilderKind, CommandBufferList, CommandBufferBuilder, CommandBufferIndex};
+use crate::drawable_size::ToDrawableI32;
 use crate::internal_types::{FastHashMap, Filter};
 use crate::picture::PictureCompositeMode;
 use crate::tile_cache::{TileKey, SubSliceIndex, MAX_COMPOSITOR_SURFACES};
@@ -275,13 +276,16 @@ impl SurfaceInfo {
 
             local_to_world.map(&local_rect).unwrap()
         } else {
-            // The content should have been culled out earlier.
-            assert!(self.device_pixel_scale.0 > 0.0);
+            // The content should have been culled out earlier, but a very small scale in a very
+            // large one can still come to 0 here.
+            if !(self.device_pixel_scale.0 > 0.0) {
+                return None;
+            }
 
             local_rect.cast_unit()
         };
 
-        let surface_rect = (raster_rect * self.device_pixel_scale).round_out().to_i32();
+        let surface_rect = (raster_rect * self.device_pixel_scale).round_out().to_drawable_i32();
         if surface_rect.is_empty() {
             // The local_rect computed above may have non-empty size that is very
             // close to zero. Due to limited arithmetic precision, the SpaceMapper

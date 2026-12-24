@@ -9,6 +9,7 @@
 use api::{BoxShadowClipMode, ColorF, DebugFlags, ExtendMode, GradientStop};
 use api::ClipMode;
 use crate::pattern::cutout::Cutout;
+use crate::drawable_size::ToDrawableI32;
 use crate::util::clamp_to_scale_factor;
 use crate::box_shadow::{BoxShadowCacheKey, BLUR_SAMPLE_SCALE};
 use crate::pattern::box_shadow::BoxShadowPatternData;
@@ -48,6 +49,9 @@ use crate::visibility::{DrawState, KindScratchHandle};
 
 
 const MAX_MASK_SIZE: i32 = 4096;
+
+/// The largest scale that the blur of a box shadow is calculated with.
+const MAX_SHADOW_SCALE: f32 = (1 << 20) as f32;
 
 const MIN_BRUSH_SPLIT_AREA: f32 = 128.0 * 128.0;
 
@@ -508,7 +512,9 @@ fn prepare_interned_prim_for_render(
             // Scale to device pixels for the render task.
             let blur_radius_dp = blur_radius * 0.5;
             let mut content_scale = LayoutToWorldScale::new(1.0) * device_pixel_scale;
-            content_scale.0 = clamp_to_scale_factor(content_scale.0, false);
+            // The limit is far beyond what `to_cache_size` lets through for any shadow that has a
+            // size. It keeps the number of downscales below in the range of the shift.
+            content_scale.0 = clamp_to_scale_factor(content_scale.0, false).min(MAX_SHADOW_SCALE);
 
             // Opt B: pre-reduce content_scale so the blur sigma is already within
             // MAX_BLUR_STD_DEVIATION, eliminating downscale passes inside new_blur.
@@ -548,11 +554,11 @@ fn prepare_interned_prim_for_render(
             let bs_cache_key = BoxShadowCacheKey {
                 blur_radius_dp: Au::from_f32_px(blur_std_dev),
                 clip_mode: shadow_data.clip_mode,
-                original_alloc_size: (shadow_rect_alloc_size * content_scale).round().to_i32(),
-                br_top_left: (shadow_radius.top_left * content_scale).round().to_i32(),
-                br_top_right: (shadow_radius.top_right * content_scale).round().to_i32(),
-                br_bottom_right: (shadow_radius.bottom_right * content_scale).round().to_i32(),
-                br_bottom_left: (shadow_radius.bottom_left * content_scale).round().to_i32(),
+                original_alloc_size: (shadow_rect_alloc_size * content_scale).round().to_drawable_i32(),
+                br_top_left: (shadow_radius.top_left * content_scale).round().to_drawable_i32(),
+                br_top_right: (shadow_radius.top_right * content_scale).round().to_drawable_i32(),
+                br_bottom_right: (shadow_radius.bottom_right * content_scale).round().to_drawable_i32(),
+                br_bottom_left: (shadow_radius.bottom_left * content_scale).round().to_drawable_i32(),
                 device_pixel_scale: Au::from_f32_px(content_scale.0),
             };
 
@@ -2063,7 +2069,7 @@ fn adjust_mask_scale_for_max_size(device_rect: DeviceIntRect, device_pixel_scale
         let new_device_pixel_scale = device_pixel_scale * Scale::new(scale);
         let new_device_rect = (device_rect_f * Scale::new(scale))
             .round_out()
-            .to_i32();
+            .to_drawable_i32();
         (new_device_rect, new_device_pixel_scale)
     } else {
         (device_rect, device_pixel_scale)

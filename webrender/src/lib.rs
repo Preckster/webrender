@@ -94,6 +94,7 @@ mod debug_colors;
 mod debug_font_data;
 mod debug_item;
 mod device;
+mod drawable_size;
 mod ellipse;
 mod filterdata;
 mod frame_builder;

@@ -1400,6 +1400,26 @@ fn test_cst_simple_scale() {
     test_pt(100.0, 100.0, &st, child3, child1, 200.0, 400.0);
 }
 
+/// `[finite-sizes]`: what is in a coordinate system whose transform is not finite is not drawn.
+#[test]
+fn test_transform_that_is_not_finite() {
+    let mut cst = SceneSpatialTree::new();
+    let mut parent = cst.root_reference_frame_index();
+    let mut nodes = Vec::new();
+    for scale in [1.0, 1.0e15, 1.0e15, 1.0e15, 1.0] {
+        let transform = LayoutTransform::scale(scale, scale, 1.0);
+        parent = add_reference_frame(&mut cst, parent, transform, LayoutVector2D::zero());
+        nodes.push(parent);
+    }
+
+    let mut st = SpatialTree::new();
+    st.apply_updates(cst.end_frame_and_get_pending_updates());
+    st.update_tree(&SceneProperties::new());
+
+    let drawn: Vec<_> = nodes.iter().map(|node| st.get_spatial_node(*node).invertible).collect();
+    assert_eq!(drawn, [true, true, true, false, false]);
+}
+
 #[test]
 fn test_cst_scale_translation() {
     // Scale + translation
