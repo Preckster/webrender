@@ -1353,14 +1353,19 @@ impl ResourceCache {
         let mut current_glyph_format = GlyphFormat::Subpixel;
         debug_assert!(fetch_buffer.is_empty());
 
+        // The font of a text in a built scene can have been deleted: the text is
+        // left out. Its cached glyphs must not be read, they were not requested.
+        if !self.glyph_rasterizer.has_font(font.font_key) {
+            return;
+        }
+
         for (loop_index, key) in glyph_keys.iter().enumerate() {
             let cache_key = key.cache_key();
-            // There is no entry for a glyph of a font that was deleted.
-            let (cache_item, glyph_format, is_packed_glyph) = match glyph_key_cache.try_get(&cache_key) {
-                Some(&GlyphCacheEntry::Cached(ref glyph)) => {
+            let (cache_item, glyph_format, is_packed_glyph) = match *glyph_key_cache.get(&cache_key) {
+                GlyphCacheEntry::Cached(ref glyph) => {
                     (self.texture_cache.get(&glyph.texture_cache_handle), glyph.format, glyph.is_packed_glyph)
                 }
-                Some(&GlyphCacheEntry::Blank) | Some(&GlyphCacheEntry::Pending) | None => continue,
+                GlyphCacheEntry::Blank | GlyphCacheEntry::Pending => continue,
             };
             if current_texture_id != cache_item.texture_id ||
                 current_glyph_format != glyph_format {
