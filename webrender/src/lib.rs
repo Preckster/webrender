@@ -129,6 +129,8 @@ mod spatial_node;
 #[cfg(test)]
 mod esr153_december_tests;
 #[cfg(test)]
+mod missing_font_tests;
+#[cfg(test)]
 mod sticky_pipeline_tests;
 mod surface;
 mod texture_pack;
