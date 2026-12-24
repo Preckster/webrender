@@ -5,6 +5,7 @@
 use api::{FontInstanceFlags, FontKey, FontRenderMode, FontVariation};
 use api::{ColorU, FontTemplate, GlyphDimensions, NativeFontHandle};
 use crate::gamma_lut::{ColorLut, GammaLut};
+use crate::glyph_box;
 use crate::rasterizer::{FontInstance, FontTransform, GlyphKey};
 use crate::rasterizer::{GlyphFormat, GlyphRasterError, GlyphRasterResult, RasterizedGlyph};
 use crate::rasterizer::apply_multistrike_bold;
@@ -373,10 +374,24 @@ impl FontContext {
             )?;
             let bounds2 = analysis2.get_alpha_texture_bounds(dwrote::DWRITE_TEXTURE_ALIASED_1x1)?;
             if bounds2.left != bounds2.right && bounds2.top != bounds2.bottom {
-                return Ok((analysis2, dwrote::DWRITE_TEXTURE_ALIASED_1x1, bounds2));
+                return Self::limited(analysis2, dwrote::DWRITE_TEXTURE_ALIASED_1x1, bounds2);
             }
         }
-        Ok((analysis, texture_type, bounds))
+        Self::limited(analysis, texture_type, bounds)
+    }
+
+    /// The font says how large the box of a glyph is, and `create_alpha_texture` takes a buffer
+    /// of that size: a box above the limit is an error here, and the glyph is left out.
+    fn limited(
+        analysis: dwrote::GlyphRunAnalysis,
+        texture_type: dwrote::DWRITE_TEXTURE_TYPE,
+        bounds: dwrote::RECT,
+    ) -> Result<(dwrote::GlyphRunAnalysis, dwrote::DWRITE_TEXTURE_TYPE, dwrote::RECT), dwrote::HRESULT> {
+        match glyph_box::checked_size(bounds.left, bounds.top, bounds.right, bounds.bottom) {
+            Some(_) => Ok((analysis, texture_type, bounds)),
+            // `E_FAIL`
+            None => Err(0x8000_4005u32 as dwrote::HRESULT),
+        }
     }
 
     pub fn get_glyph_index(&mut self, font_key: FontKey, ch: char) -> Option<u32> {
