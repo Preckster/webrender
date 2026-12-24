@@ -13,6 +13,7 @@ use skrifa::raw::tables::colr::Colr;
 use skrifa::raw::tables::cpal::Cpal;
 use skrifa::raw::types::GlyphId;
 use skrifa::raw::{FontData, FontRead};
+use std::convert::TryFrom;
 
 /// The palette index that stands for the colour of the text.
 const TEXT_COLOR: u16 = 0xFFFF;
