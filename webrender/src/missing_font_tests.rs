@@ -36,7 +36,12 @@ fn a_glyph_of_a_font_that_is_not_there_is_not_drawn() {
     };
     let mut cache = ResourceCache::new_for_testing();
 
-    cache.begin_frame(FrameStamp::first(DocumentId::new(namespace, 1)), &mut profile);
+    // The texture cache for testing comes with a frame begun: end it, and begin a later one.
+    cache.texture_cache.end_frame(&mut profile);
+    let mut stamp = FrameStamp::first(DocumentId::new(namespace, 1));
+    stamp.advance();
+    stamp.advance();
+    cache.begin_frame(stamp, &mut profile);
     cache.request_glyphs(instance.clone(), &glyphs, &mut gpu_buffer.f32);
     cache.block_until_all_resources_added(&mut gpu_buffer, &mut profile);
     cache.fetch_glyphs(
