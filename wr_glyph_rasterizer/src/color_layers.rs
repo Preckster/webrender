@@ -5,7 +5,7 @@
 //! Colour glyphs that are made of layers (`COLR` version 0 with `CPAL`, the form of the flat
 //! colour glyphs of Segoe UI Emoji): which layers a glyph has, and how they are laid on each
 //! other. The DirectWrite rasteriser draws the outline of each layer. Nothing here asks the
-//! system for anything, so the tests run on every system.
+//! system for anything, so the tests run on Linux too, where Skrifa is a dependency already.
 
 use api::{ColorU, FontInstanceFlags, FontRenderMode};
 use crate::gamma_lut::ColorLut;
@@ -26,6 +26,16 @@ const MAX_LAYERS: usize = 1024;
 const MAX_SIDE: i64 = 1024;
 /// The pixels of all layers' boxes together.
 const MAX_LAYER_PIXELS: i64 = 16 * MAX_SIDE * MAX_SIDE;
+
+/// Whether the layers of a glyph are drawn in colour. It takes `EMBEDDED_BITMAPS`: only then
+/// does the instance keep the real colour of the text (`prepared_color`). A glyph that is
+/// rasterized already rotated or skewed cannot be a colour glyph: the shader of colour glyphs
+/// would transform it a second time.
+pub fn draws_color_layers(render_mode: FontRenderMode, flags: FontInstanceFlags) -> bool {
+    render_mode != FontRenderMode::Mono &&
+        flags.contains(FontInstanceFlags::EMBEDDED_BITMAPS) &&
+        !flags.contains(FontInstanceFlags::TRANSFORM_GLYPHS)
+}
 
 /// The colour in which ordinary glyphs are preblended: grey of the same luminance for grey
 /// text, and only the bits that the gamma tables tell apart.
@@ -186,7 +196,8 @@ impl Canvas {
         vec![0u8; (self.width + padding * 2) * (self.height + padding * 2) * 4]
     }
 
-    /// Lays one layer on what `pixels` holds. `None` if the layer is not inside the canvas.
+    /// Lays one layer on what `pixels` holds. `None` if the layer is not inside the canvas, or
+    /// its coverage is not one byte for each pixel of its box.
     pub fn lay(
         &self,
         pixels: &mut [u8],
@@ -194,6 +205,9 @@ impl Canvas {
         layer: &Coverage,
         [red, green, blue, alpha]: [u8; 4],
     ) -> Option<()> {
+        if layer.width.checked_mul(layer.height) != Some(layer.alpha.len()) {
+            return None;
+        }
         if layer.width == 0 || layer.height == 0 {
             return Some(());
         }
@@ -343,6 +357,29 @@ mod tests {
         for outside in [coverage(-1, 0, &[1]), coverage(1, 0, &[1, 1]), coverage(0, 1, &[1])] {
             assert!(canvas.lay(&mut pixels, 1, &outside, [0; 4]).is_none());
         }
+    }
+
+    #[test]
+    fn a_coverage_of_the_wrong_length_is_refused() {
+        let (canvas, mut pixels) = picture(&[(coverage(0, 0, &[1, 1]), [0; 4])], 0);
+        for &length in &[1, 3] {
+            let mut layer = coverage(0, 0, &[1, 1]);
+            layer.alpha = vec![1; length];
+            assert!(canvas.lay(&mut pixels, 0, &layer, [0; 4]).is_none());
+        }
+    }
+
+    #[test]
+    fn layers_are_drawn_only_where_the_text_keeps_its_color() {
+        let bitmaps = FontInstanceFlags::EMBEDDED_BITMAPS;
+        let transform = FontInstanceFlags::TRANSFORM_GLYPHS;
+        for &mode in &[FontRenderMode::Alpha, FontRenderMode::Subpixel] {
+            assert!(draws_color_layers(mode, bitmaps));
+            assert!(!draws_color_layers(mode, FontInstanceFlags::empty()));
+            assert!(!draws_color_layers(mode, transform));
+            assert!(!draws_color_layers(mode, bitmaps | transform));
+        }
+        assert!(!draws_color_layers(FontRenderMode::Mono, bitmaps));
     }
 
     fn boxed(left: i32, top: i32, right: i32, bottom: i32) -> Bounds {

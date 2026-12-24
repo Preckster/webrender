@@ -4,7 +4,7 @@
 
 use api::{FontInstanceFlags, FontKey, FontRenderMode, FontVariation};
 use api::{FontTemplate, GlyphDimensions, NativeFontHandle};
-use crate::color_layers::{color_layers, extent, preblend_color, prepared_color};
+use crate::color_layers::{color_layers, draws_color_layers, extent, preblend_color, prepared_color};
 use crate::color_layers::{Bounds, ColorLayer, Coverage, Extent};
 use crate::gamma_lut::GammaLut;
 use crate::rasterizer::{FontInstance, FontTransform, GlyphKey};
@@ -687,11 +687,7 @@ impl FontContext {
 
     pub fn rasterize_glyph(&mut self, font: &FontInstance, key: &GlyphKey) -> GlyphRasterResult {
         let tables = self.color_tables(font.font_key);
-        // A glyph that is rasterized already rotated or skewed cannot be a colour glyph: the
-        // shader of colour glyphs would transform it a second time.
-        if font.render_mode != FontRenderMode::Mono &&
-            !font.flags.contains(FontInstanceFlags::TRANSFORM_GLYPHS)
-        {
+        if draws_color_layers(font.render_mode, font.flags) {
             let layers = tables.as_ref().and_then(|tables| {
                 let color = font.color;
                 color_layers(
