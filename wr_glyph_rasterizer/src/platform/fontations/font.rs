@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{convert::TryFrom, io, path::{Path, PathBuf}, sync::{Arc, Mutex, PoisonError}};
 use api::{
     ColorU, FontInstanceFlags, FontInstanceKey, FontKey, FontLCDFilter, FontRenderMode,
     FontTemplate, GlyphDimensions, NativeFontHandle,
@@ -313,31 +313,44 @@ impl SimpleFontHandle {
     }
 }
 
-impl From<NativeFontHandle> for SimpleFontHandle {
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-    fn from(native: NativeFontHandle) -> Self {
-        let file = std::fs::File::open(&native.path).unwrap();
-        let mapped = unsafe { Mmap::map(&file) }.unwrap();
+impl TryFrom<NativeFontHandle> for SimpleFontHandle {
+    type Error = io::Error;
 
-        SimpleFontHandle {
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    fn try_from(native: NativeFontHandle) -> io::Result<Self> {
+        let file = std::fs::File::open(&native.path)?;
+        let mapped = unsafe { Mmap::map(&file) }?;
+
+        Ok(SimpleFontHandle {
             path: native.path,
             index: native.index,
             data: mapped,
-        }
+        })
     }
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    fn from(native: NativeFontHandle) -> Self {
-        let file = std::fs::File::open(&native.path).unwrap();
-        let mapped = unsafe { Mmap::map(&file) }.unwrap();
+    fn try_from(native: NativeFontHandle) -> io::Result<Self> {
+        let file = std::fs::File::open(&native.path)?;
+        let mapped = unsafe { Mmap::map(&file) }?;
         let font_file = FileRef::new(&mapped).unwrap();
         let index = ttc_index_from_postscript_name(font_file, &native.name);
 
-        SimpleFontHandle {
+        Ok(SimpleFontHandle {
             path: PathBuf::from(native.path),
             index,
             data: mapped,
-        }
+        })
+    }
+}
+
+/// Logs that a font's file cannot be opened. Every worker has a `FontContext` of its own and is
+/// given every font, so the line is logged by the first only.
+fn warn_once_of_unopenable_font(font_key: FontKey, path: &Path, error: &io::Error) {
+    static WARNED: Mutex<Vec<(FontKey, PathBuf)>> = Mutex::new(Vec::new());
+    let mut warned = WARNED.lock().unwrap_or_else(PoisonError::into_inner);
+    if !warned.iter().any(|(key, seen)| *key == font_key && seen == path) {
+        warned.push((font_key, path.to_owned()));
+        warn!("The font file {:?} cannot be opened, its text is not drawn: {}", path, error);
     }
 }
 
@@ -471,7 +484,13 @@ impl FontContext {
         }
     }
     pub fn add_native_font(&mut self, font_key: &FontKey, native_font_handle: NativeFontHandle) {
-        let handle = SimpleFontHandle::from(native_font_handle);
+        // The file can go (a font that is uninstalled) after the browser has seen that it is
+        // there. The font then has no glyphs.
+        let path = PathBuf::from(&native_font_handle.path);
+        let handle = match SimpleFontHandle::try_from(native_font_handle) {
+            Ok(handle) => handle,
+            Err(error) => return warn_once_of_unopenable_font(*font_key, &path, &error),
+        };
         if let Some(font) = CachedFont::new(Arc::new(handle.data), handle.index) {
             self.font_cache.insert(*font_key, font);
         }
