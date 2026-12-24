@@ -66,7 +66,11 @@ impl GlyphRasterizer {
     )
     where F: FnMut(&GlyphKey) -> bool
     {
-        assert!(self.has_font(font.font_key));
+        // A built scene can still name a font that has since been deleted: the
+        // text is then left out of the frame.
+        if !self.has_font(font.font_key) {
+            return;
+        }
 
         let mut batch_size = 0;
 

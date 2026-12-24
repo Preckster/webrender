@@ -1355,11 +1355,12 @@ impl ResourceCache {
 
         for (loop_index, key) in glyph_keys.iter().enumerate() {
             let cache_key = key.cache_key();
-            let (cache_item, glyph_format, is_packed_glyph) = match *glyph_key_cache.get(&cache_key) {
-                GlyphCacheEntry::Cached(ref glyph) => {
+            // There is no entry for a glyph of a font that was deleted.
+            let (cache_item, glyph_format, is_packed_glyph) = match glyph_key_cache.try_get(&cache_key) {
+                Some(&GlyphCacheEntry::Cached(ref glyph)) => {
                     (self.texture_cache.get(&glyph.texture_cache_handle), glyph.format, glyph.is_packed_glyph)
                 }
-                GlyphCacheEntry::Blank | GlyphCacheEntry::Pending => continue,
+                Some(&GlyphCacheEntry::Blank) | Some(&GlyphCacheEntry::Pending) | None => continue,
             };
             if current_texture_id != cache_item.texture_id ||
                 current_glyph_format != glyph_format {
