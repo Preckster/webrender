@@ -7,6 +7,7 @@ use api::units::*;
 use crate::prim_store::image::AdjustedImageSource;
 use crate::{render_task_graph::RenderTaskGraphBuilder, renderer::GpuBufferBuilderF};
 use crate::box_shadow::BLUR_SAMPLE_SCALE;
+use crate::drawable_size::ToDrawableI32;
 use crate::frame_builder::{FrameBuildingContext, FrameBuildingState};
 use crate::gpu_types::{BlurEdgeMode, BrushSegmentGpuData, ImageBrushPrimitiveData, UvRectKind};
 use crate::intern::ItemUid;
@@ -342,7 +343,7 @@ pub fn prepare_composite_mode(
             };
 
             let cmd_buffer_index = frame_state.cmd_buffers.create_cmd_buffer();
-            let adjusted_size = adjusted_size.to_i32();
+            let adjusted_size = adjusted_size.to_drawable_i32();
 
             let uv_rect_kind = calculate_uv_rect_kind(
                 DeviceRect::from_origin_and_size(surface_rects.clipped.min, adjusted_size.to_f32()),
@@ -364,7 +365,7 @@ pub fn prepare_composite_mode(
                         clear_color,
                         cmd_buffer_index,
                         can_use_shared_surface,
-                        Some(original_size.round().to_i32()),
+                        Some(original_size.round().to_drawable_i32()),
                     )
                 ).with_uv_rect_kind(uv_rect_kind)
             );
@@ -382,7 +383,7 @@ pub fn prepare_composite_mode(
                         rg_builder,
                         RenderTargetKind::Color,
                         None,
-                        original_size.to_i32(),
+                        original_size.to_drawable_i32(),
                         edge_mode,
                     )
                 }
@@ -442,7 +443,7 @@ pub fn prepare_composite_mode(
                     frame_state.rg_builder,
                     RenderTargetKind::Color,
                     Some(&mut blur_tasks),
-                    device_rect.size().to_i32(),
+                    device_rect.size().to_drawable_i32(),
                     BlurEdgeMode::Duplicate,
                 );
             }
@@ -499,7 +500,7 @@ pub fn prepare_composite_mode(
 
                     frame_state.rg_builder.add().init(
                         RenderTask::new_dynamic(
-                            available_rect.size().to_i32(),
+                            available_rect.size().to_drawable_i32(),
                             RenderTaskKind::new_readback(Some(available_rect.min)),
                         ).with_uv_rect_kind(backdrop_uv)
                     )
@@ -521,7 +522,7 @@ pub fn prepare_composite_mode(
 
             secondary_render_task_id = Some(readback_task_id);
 
-            let task_size = surface_rects.clipped.size().to_i32();
+            let task_size = surface_rects.clipped.size().to_drawable_i32();
 
             let cmd_buffer_index = frame_state.cmd_buffers.create_cmd_buffer();
 
@@ -725,7 +726,7 @@ pub fn prepare_composite_mode(
             let target_subregion = surface_rects.clipped;
             let source_subregion = surface_rects.source;
 
-            let source_task_size = source_subregion.round_out().size().to_i32();
+            let source_task_size = source_subregion.round_out().size().to_drawable_i32();
             let source_task_size = if source_task_size.width > 0 && source_task_size.height > 0 {
                 source_task_size
             } else {
@@ -1060,7 +1061,7 @@ pub fn get_surface_rects(
         source_snapped = source.round();
     }
 
-    let task_size = clipped_snapped.size().to_i32();
+    let task_size = clipped_snapped.size().to_drawable_i32();
     let task_size = task_size.min(DeviceIntSize::new(max_surface_size as i32, max_surface_size as i32));
     debug_assert!(
         task_size.width <= max_surface_size as i32 &&
@@ -1075,7 +1076,7 @@ pub fn get_surface_rects(
         unclipped,
     );
 
-    if task_size.width == 0 || task_size.height == 0 {
+    if task_size.is_empty() {
         return None;
     }
 

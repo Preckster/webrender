@@ -13,6 +13,7 @@ use crate::transform::TransformPalette;
 use crate::batch::{BatchKey, BatchKind, BatchTextures};
 use crate::clip::{clamped_radius, ClipChainInstance, ClipIntern, ClipItemKind, ClipNodeRange, ClipStore, ClipNodeInstance, ClipItem};
 use crate::command_buffer::{CommandBufferIndex, PrimitiveCommand, QuadFlags};
+use crate::drawable_size::ToDrawableI32;
 use crate::frame_builder::{FrameBuildingContext, FrameBuildingState, PictureContext};
 use crate::gpu_types::{PrimitiveInstanceData, QuadHeader, QuadInstance, QuadPrimitive, QuadSegment, ZBufferId};
 use crate::intern::DataStore;
@@ -857,14 +858,14 @@ fn prepare_indirect_pattern(
         clipped_surface_rect = quad.clip.cast_unit();
     }
 
-    let task_size = clipped_surface_rect.size().to_i32();
+    let task_size = clipped_surface_rect.size().to_drawable_i32();
     if task_size.is_empty() {
         return None;
     }
 
     let cache_key = cache_key.as_ref().map(|key| {
         RenderTaskCacheKey {
-            origin: clipped_surface_rect.min.to_i32(),
+            origin: clipped_surface_rect.min.to_drawable_i32(),
             size: task_size,
             kind: RenderTaskCacheKeyKind::Quad(key.clone()),
         }
@@ -967,8 +968,8 @@ fn prepare_nine_patch(
     let mut x_coords = [p0.x, p1.x, p2.x, p3.x];
     let mut y_coords = [p0.y, p1.y, p2.y, p3.y];
 
-    x_coords.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    y_coords.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    x_coords.sort_by(|a, b| a.total_cmp(b));
+    y_coords.sort_by(|a, b| a.total_cmp(b));
 
     scratch.frame.quad_direct_segments.clear();
     scratch.frame.quad_indirect_segments.clear();
@@ -1029,7 +1030,10 @@ fn prepare_nine_patch(
             };
 
             if should_create_task(mode, x, y) {
-                let task_size = segment_device_rect.size().to_i32();
+                let task_size = segment_device_rect.size().to_drawable_i32();
+                if task_size.is_empty() {
+                    continue;
+                }
                 let task_id = add_render_task_with_mask(
                     pattern,
                     &local_rect,
@@ -1257,7 +1261,7 @@ fn prepare_tiles(
         // f32 precision, causing a panic in new_dynamic, so just
         // skip segments that would produce zero size tasks.
         // https://bugzilla.mozilla.org/show_bug.cgi?id=1941838#c13
-        let tile_size = tile.rect.size().to_i32();
+        let tile_size = tile.rect.size().to_drawable_i32();
         if tile_size.is_empty() {
             continue;
         }

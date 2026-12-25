@@ -106,6 +106,7 @@ use crate::composite::{tile_kind, CompositeTileSurface, CompositorKind, NativeTi
 use crate::composite::{CompositeTileDescriptor, CompositeTile};
 use crate::debug_colors;
 use euclid::{vec3, Scale, Vector2D, Box2D};
+use crate::drawable_size::ToDrawableI32;
 use crate::internal_types::{FastHashMap, PlaneSplitter, Filter};
 use crate::internal_types::{PlaneSplitterIndex, PlaneSplitAnchor, TextureSource};
 use crate::frame_builder::{FrameBuildingContext, FrameBuildingState, PictureState, PictureContext};
@@ -1948,22 +1949,22 @@ fn prepare_tiled_picture_surface(
                                 MAX_BLUR_RADIUS * BLUR_SAMPLE_SCALE,
                             )
                             .round_out()
-                            .to_i32();
+                            .to_drawable_i32();
 
                         let content_device_rect = (local_content_rect.cast_unit() * device_pixel_scale)
                             .round_out()
-                            .to_i32();
+                            .to_drawable_i32();
 
                         let content_device_rect = content_device_rect
                             .intersection(&max_content_rect)
-                            .expect("bug: no intersection with tile dirty rect: {content_device_rect:?} / {max_content_rect:?}");
+                            .unwrap_or(max_content_rect);
 
                         let content_task_size = content_device_rect.size();
                         let normalized_content_rect = content_task_size.into();
 
                         let inner_offset = content_origin + scissor_rect.min.to_vector().to_f32();
                         let outer_offset = content_device_rect.min.to_f32();
-                        let sub_rect_offset = (inner_offset - outer_offset).round().to_i32();
+                        let sub_rect_offset = (inner_offset - outer_offset).round().to_drawable_i32();
 
                         let render_task_id = frame_state.rg_builder.add().init(
                             RenderTask::new_dynamic(
