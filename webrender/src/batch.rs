@@ -17,6 +17,7 @@ use crate::gpu_types::{PrimitiveInstanceData, RasterizationSpace, GlyphInstance}
 use crate::gpu_types::{PrimitiveHeader, PrimitiveHeaderIndex};
 use crate::gpu_types::{ImageBrushUserData, get_shader_opacity, MaskInstance};
 use crate::gpu_types::{ClipMaskInstanceCommon, ClipMaskInstanceRect};
+use crate::drawable_size::ToDrawableI32;
 use crate::internal_types::{FastHashMap, Filter, FrameAllocator, FrameMemory, FrameVec, Swizzle, TextureSource};
 use crate::picture::{Picture3DContext, PictureCompositeMode, calculate_screen_uv};
 use crate::prim_store::{PrimitiveKind, ClipData};
@@ -2912,7 +2913,7 @@ impl ClipBatcher {
             return false;
         }
 
-        let mask_screen_rect_size = mask_screen_rect.size().to_i32();
+        let mask_screen_rect_size = mask_screen_rect.size().to_drawable_i32();
         let clip_spatial_node = spatial_tree.get_spatial_node(clip_spatial_node_index);
 
         // Only support clips that are axis-aligned to the root coordinate space,

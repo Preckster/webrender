@@ -23,6 +23,7 @@ use crate::prim_store::{
 };
 use crate::prim_store::PrimitiveKind;
 use crate::spatial_tree::SpatialNodeIndex;
+use crate::drawable_size::{finite_scale, ToDrawableI32};
 use crate::util::clamp_to_scale_factor;
 
 /// Maximum resolution in device pixels at which line decorations are rasterized.
@@ -167,7 +168,11 @@ impl LineDecorationData {
         let scale_width = clamp_to_scale_factor(scale.0, false);
         let scale_height = clamp_to_scale_factor(scale.1, false);
         // Pick the maximum dimension as scale
-        let scale_factor = LayoutToDeviceScale::new(scale_width.max(scale_height));
+        let scale_factor = finite_scale(
+            LayoutSize::from_au(cache_key.size),
+            LayoutToDeviceScale::new(scale_width.max(scale_height)),
+            MAX_LINE_DECORATION_RESOLUTION as f32,
+        );
 
         let task_size_f = (LayoutSize::from_au(cache_key.size) * scale_factor).ceil();
         let mut task_size = if task_size_f.width > MAX_LINE_DECORATION_RESOLUTION as f32 ||
@@ -175,10 +180,10 @@ impl LineDecorationData {
                 let max_extent = task_size_f.width.max(task_size_f.height);
                 let task_scale_factor = Scale::new(MAX_LINE_DECORATION_RESOLUTION as f32 / max_extent);
                 let task_size = (LayoutSize::from_au(cache_key.size) * scale_factor * task_scale_factor)
-                            .ceil().to_i32();
+                            .ceil().to_drawable_i32();
             task_size
         } else {
-            task_size_f.to_i32()
+            task_size_f.to_drawable_i32()
         };
 
         // It's plausible, due to float accuracy issues that the line decoration may be considered

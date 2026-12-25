@@ -15,6 +15,7 @@ use crate::profiler::{add_text_marker};
 use crate::spatial_tree::SpatialNodeIndex;
 use crate::frame_builder::FrameBuilderConfig;
 use crate::gpu_types::{BorderInstance, UvRectKind, BlurEdgeMode, ClipSpace};
+use crate::drawable_size::ToDrawableI32;
 use crate::internal_types::{CacheTextureId, FastHashMap, TextureSource, Swizzle};
 use crate::svg_filter::{FilterGraphNode, FilterGraphOp, FilterGraphPictureReference, SVGFE_CONVOLVE_VALUES_LIMIT};
 use crate::picture::ResolvedSurfaceTexture;
@@ -1742,7 +1743,7 @@ impl RenderTask {
                 .round()
                 .inflate(node_inflate as f32, node_inflate as f32)
                 .cast_unit();
-            let node_task_size = node_task_rect.to_i32().size();
+            let node_task_size = node_task_rect.to_drawable_i32().size();
             let node_task_size =
                 if node_task_size.width < 1 || node_task_size.height < 1 {
                     DeviceIntSize::new(1, 1)
@@ -1827,7 +1828,7 @@ impl RenderTask {
                         .scale(render_to_device_scale, render_to_device_scale);
 
                     let input_subregion_task_id = rg_builder.add().init(RenderTask::new_dynamic(
-                        adjusted_blur_task_size.to_i32(),
+                        adjusted_blur_task_size.to_drawable_i32(),
                         RenderTaskKind::SVGFENode(
                             SVGFEFilterTask{
                                 node: FilterGraphNode{
@@ -1858,7 +1859,7 @@ impl RenderTask {
                             rg_builder,
                             RenderTargetKind::Color,
                             None,
-                            adjusted_blur_task_size.to_i32(),
+                            adjusted_blur_task_size.to_drawable_i32(),
                             BlurEdgeMode::Duplicate,
                         );
 
@@ -1949,7 +1950,7 @@ impl RenderTask {
                         .scale(render_to_device_scale, render_to_device_scale);
 
                     let input_subregion_task_id = rg_builder.add().init(RenderTask::new_dynamic(
-                        adjusted_blur_task_size.to_i32(),
+                        adjusted_blur_task_size.to_drawable_i32(),
                         RenderTaskKind::SVGFENode(
                             SVGFEFilterTask{
                                 node: FilterGraphNode{
@@ -1987,7 +1988,7 @@ impl RenderTask {
                             rg_builder,
                             RenderTargetKind::Color,
                             None,
-                            adjusted_blur_task_size.to_i32(),
+                            adjusted_blur_task_size.to_drawable_i32(),
                             BlurEdgeMode::Duplicate,
                         );
 
