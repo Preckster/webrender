@@ -5,8 +5,9 @@
 use api::{FontInstanceFlags, FontKey, FontRenderMode, FontVariation};
 use api::{FontTemplate, GlyphDimensions, NativeFontHandle};
 use crate::color_layers::{color_layers, draws_color_layers, extent, preblend_color, prepared_color};
-use crate::color_layers::{Bounds, ColorLayer, Coverage, Extent};
+use crate::color_layers::{outlines_within_limit, Bounds, ColorLayer, Coverage, Extent};
 use crate::gamma_lut::GammaLut;
+use crate::glyph_box;
 use crate::rasterizer::{FontInstance, FontTransform, GlyphKey};
 use crate::rasterizer::{GlyphFormat, GlyphRasterError, GlyphRasterResult, RasterizedGlyph};
 use crate::rasterizer::apply_multistrike_bold;
@@ -73,8 +74,16 @@ struct FontFace {
     face: dwrote::FontFace,
 }
 
-/// The `COLR` and `CPAL` tables of a font.
-type ColorTables = Arc<(Vec<u8>, Vec<u8>)>;
+/// What colour glyphs are read from.
+struct ColorData {
+    colr: Vec<u8>,
+    cpal: Vec<u8>,
+    /// `head`, `loca` and `glyf`, by which the points of the layers are counted. `None` for a
+    /// font with `CFF` outlines, which are not counted: its glyphs are drawn as outlines.
+    truetype: Option<(Vec<u8>, Vec<u8>, Vec<u8>)>,
+}
+
+type ColorTables = Arc<ColorData>;
 
 pub struct FontContext {
     fonts: FastHashMap<FontKey, FontFace>,
@@ -382,10 +391,24 @@ impl FontContext {
             )?;
             let bounds2 = analysis2.get_alpha_texture_bounds(dwrote::DWRITE_TEXTURE_ALIASED_1x1)?;
             if bounds2.left != bounds2.right && bounds2.top != bounds2.bottom {
-                return Ok((analysis2, dwrote::DWRITE_TEXTURE_ALIASED_1x1, bounds2));
+                return Self::limited(analysis2, dwrote::DWRITE_TEXTURE_ALIASED_1x1, bounds2);
             }
         }
-        Ok((analysis, texture_type, bounds))
+        Self::limited(analysis, texture_type, bounds)
+    }
+
+    /// The font says how large the box of a glyph is, and `create_alpha_texture` takes a buffer
+    /// of that size: a box above the limit is an error here, and the glyph is left out.
+    fn limited(
+        analysis: dwrote::GlyphRunAnalysis,
+        texture_type: dwrote::DWRITE_TEXTURE_TYPE,
+        bounds: dwrote::RECT,
+    ) -> Result<(dwrote::GlyphRunAnalysis, dwrote::DWRITE_TEXTURE_TYPE, dwrote::RECT), dwrote::HRESULT> {
+        match glyph_box::checked_size(bounds.left, bounds.top, bounds.right, bounds.bottom) {
+            Some(_) => Ok((analysis, texture_type, bounds)),
+            // `E_FAIL`
+            None => Err(0x8000_4005u32 as dwrote::HRESULT),
+        }
     }
 
     pub fn get_glyph_index(&mut self, font_key: FontKey, ch: char) -> Option<u32> {
@@ -591,7 +614,13 @@ impl FontContext {
                 let face = &fonts.get(&font_key)?.face;
                 // DirectWrite wants the bytes of a tag in reverse order.
                 let table = |tag: &[u8; 4]| face.font_table(u32::from_le_bytes(*tag)).ok().flatten();
-                Some(Arc::new((table(b"COLR")?, table(b"CPAL")?)))
+                let (colr, cpal) = (table(b"COLR")?, table(b"CPAL")?);
+                let truetype = if table(b"CFF ").is_some() || table(b"CFF2").is_some() {
+                    None
+                } else {
+                    (|| Some((table(b"head")?, table(b"loca")?, table(b"glyf")?)))()
+                };
+                Some(Arc::new(ColorData { colr, cpal, truetype }))
             })
             .clone()
     }
@@ -691,11 +720,16 @@ impl FontContext {
             let layers = tables.as_ref().and_then(|tables| {
                 let color = font.color;
                 color_layers(
-                    &tables.0,
-                    &tables.1,
+                    &tables.colr,
+                    &tables.cpal,
                     key.index() as u16,
                     [color.r, color.g, color.b, 255],
                 )
+                .filter(|layers| {
+                    tables.truetype.as_ref().map_or(false, |(head, loca, glyf)| {
+                        outlines_within_limit(head, loca, glyf, layers)
+                    })
+                })
             });
             if let Some(layers) = layers {
                 if let Some(glyph) = self.rasterize_color_glyph(font, key, &layers)? {

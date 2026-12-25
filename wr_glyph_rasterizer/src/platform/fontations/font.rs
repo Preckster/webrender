@@ -22,6 +22,7 @@ use vello_cpu::{PaintType, PixmapMut, RenderContext, RenderSettings, Resources};
 use yoke::{Yoke, Yokeable};
 
 use crate::gamma_lut::{ColorLut, GammaLut};
+use crate::glyph_box;
 use crate::{
     FastHashMap, FontInstance, GlyphFormat, GlyphKey, GlyphRasterError, GlyphRasterResult,
     RasterizedGlyph,
@@ -682,6 +683,8 @@ impl FontContext {
         // The path is in y-down coordinates with the origin at the baseline.
         // Round outward to device pixel boundaries.
         let bounds = path.bounding_box();
+        // A float beyond the integers becomes their first or last: `checked_size` below
+        // refuses such a box.
         let (mut min_x, mut max_x, mut min_y, mut max_y) = if bounds.is_zero_area() {
             (0, 0, 0, 0)
         } else {
@@ -699,21 +702,29 @@ impl FontContext {
         // the filter is on, and so does this one.
         if font_instance.render_mode == FontRenderMode::Subpixel && max_x > min_x && max_y > min_y {
             if font_instance.flags.contains(FontInstanceFlags::LCD_VERTICAL) {
-                min_y -= 1;
-                max_y += 1;
+                min_y = min_y.saturating_sub(1);
+                max_y = max_y.saturating_add(1);
             } else {
-                min_x -= 1;
-                max_x += 1;
+                min_x = min_x.saturating_sub(1);
+                max_x = max_x.saturating_add(1);
             }
         }
 
+        // The font says how large the box is: above the limit the glyph is left out.
+        let (width, height) = match glyph_box::checked_size(min_x, min_y, max_x, max_y) {
+            Some(size) => size,
+            None => {
+                self.scratch_path = path;
+                return None;
+            }
+        };
         let dimensions = GlyphDimensions {
             advance,
             left: min_x,
             // Distance from the baseline up to the top of the glyph.
-            top: -min_y,
-            width: max_x - min_x,
-            height: max_y - min_y,
+            top: min_y.saturating_neg(),
+            width,
+            height,
         };
 
         Some(LoadedGlyph {
@@ -750,6 +761,11 @@ impl FontContext {
         let bitmap = parsed
             .strikes
             .glyph_for_size(Size::new((req_size * y_scale) as f32), glyph_id)?;
+
+        // The font says how large the bitmap is: above the limit there is no memory for it.
+        if !glyph_box::within_limits(i64::from(bitmap.width), i64::from(bitmap.height)) {
+            return None;
+        }
 
         // Zero-sized bitmaps (e.g. spaces) are kept so their metrics
         // (notably the advance) are still reported, matching FreeType;
@@ -801,6 +817,10 @@ impl FontContext {
                         png::Transformations::STRIP_16,
                 );
                 let mut reader = decoder.read_info().ok()?;
+                // The PNG names a size of its own, which its buffer follows.
+                if reader.info().size() != (bitmap.width, bitmap.height) {
+                    return None;
+                }
                 let mut rgba = vec![0u8; reader.output_buffer_size()?];
                 let info = reader.next_frame(&mut rgba).ok()?;
                 if info.width as i32 != width ||

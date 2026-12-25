@@ -11,6 +11,9 @@ use api::{ColorU, FontInstanceFlags, FontRenderMode};
 use crate::gamma_lut::ColorLut;
 use skrifa::raw::tables::colr::Colr;
 use skrifa::raw::tables::cpal::Cpal;
+use skrifa::raw::tables::glyf::{Glyf, Glyph};
+use skrifa::raw::tables::head::Head;
+use skrifa::raw::tables::loca::{Loca, LocaGlyph};
 use skrifa::raw::types::GlyphId;
 use skrifa::raw::{FontData, FontRead};
 use std::convert::TryFrom;
@@ -26,6 +29,10 @@ const MAX_LAYERS: usize = 1024;
 const MAX_SIDE: i64 = 1024;
 /// The pixels of all layers' boxes together.
 const MAX_LAYER_PIXELS: i64 = 16 * MAX_SIDE * MAX_SIDE;
+/// The points of all layers' outlines together: as many as one TrueType outline can have.
+const MAX_POINTS: usize = 65_536;
+/// Components within components.
+const MAX_NESTING: usize = 16;
 
 /// Whether the layers of a glyph are drawn in colour. It takes `EMBEDDED_BITMAPS`: only then
 /// does the instance keep the real colour of the text (`prepared_color`). A glyph that is
@@ -121,6 +128,52 @@ pub fn color_layers(
         return None;
     }
     Some(layers)
+}
+
+/// Whether the outlines of the layers, counted as often as they are drawn, are within
+/// `MAX_POINTS`: DirectWrite's work for one layer grows with its points, and a glyph may name
+/// one large outline in every layer. `head`, `loca` and `glyf` are the font's tables. `false`
+/// too if an outline cannot be read.
+pub fn outlines_within_limit(head: &[u8], loca: &[u8], glyf: &[u8], layers: &[ColorLayer]) -> bool {
+    let count = || {
+        let head = Head::read(FontData::new(head)).ok()?;
+        let loca = Loca::read(FontData::new(loca), head.index_to_loc_format() == 1).ok()?;
+        let glyf = Glyf::read(FontData::new(glyf)).ok()?;
+        let mut left = MAX_POINTS;
+        for layer in layers {
+            let glyph = GlyphId::new(u32::from(layer.glyph));
+            charge(&loca, &glyf, glyph, MAX_NESTING, &mut left)?;
+        }
+        Some(())
+    };
+    count().is_some()
+}
+
+/// Takes from `left` one for the glyph, its points, and the same for each of its components, so
+/// that the work of counting is within the limit too. `None` when nothing is left.
+fn charge(
+    loca: &Loca,
+    glyf: &Glyf,
+    glyph: GlyphId,
+    nesting: usize,
+    left: &mut usize,
+) -> Option<()> {
+    *left = left.checked_sub(1)?;
+    match loca.get(glyph, glyf)? {
+        LocaGlyph::Empty => {}
+        LocaGlyph::Glyph(Glyph::Simple(simple)) => {
+            let contours = simple.end_pts_of_contours();
+            let points = contours.last().map_or(0, |last| usize::from(last.get()) + 1);
+            *left = left.checked_sub(points.max(contours.len()))?;
+        }
+        LocaGlyph::Glyph(Glyph::Composite(composite)) => {
+            let nesting = nesting.checked_sub(1)?;
+            for component in composite.components() {
+                charge(loca, glyf, component.glyph.into(), nesting, left)?;
+            }
+        }
+    }
+    Some(())
 }
 
 fn scale(value: u8, by: u8) -> u8 {
@@ -435,6 +488,83 @@ mod tests {
         let layers = color_layers(&colr(MAX_LAYERS), &cpal(), 5, [0; 4]);
         assert_eq!(layers.map(|layers| layers.len()), Some(MAX_LAYERS));
         assert_eq!(color_layers(&colr(MAX_LAYERS + 1), &cpal(), 5, [0; 4]), None);
+    }
+
+    /// `head`, `loca` and `glyf` of these glyphs.
+    fn truetype(glyphs: &[Vec<u8>]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let mut head = vec![0; 54];
+        head[1] = 1;
+        // `indexToLocFormat`: offsets of four bytes.
+        head[51] = 1;
+        let (mut loca, mut glyf) = (vec![0; 4], Vec::new());
+        for glyph in glyphs {
+            glyf.extend_from_slice(glyph);
+            loca.extend_from_slice(&(glyf.len() as u32).to_be_bytes());
+        }
+        (head, loca, glyf)
+    }
+
+    /// A glyph of one contour of `points` points. The points themselves are not read.
+    fn simple(points: u16) -> Vec<u8> {
+        words(&[1, 0, 0, 0, 0, points - 1, 0])
+    }
+
+    /// A glyph made of these glyphs.
+    fn composite(children: &[u16]) -> Vec<u8> {
+        let mut glyph = words(&[0xFFFF, 0, 0, 0, 0]);
+        for (at, &child) in children.iter().enumerate() {
+            // Offsets in bytes; 0x20: more components follow.
+            let flags = if at + 1 < children.len() { 0x22 } else { 0x02 };
+            glyph.extend(words(&[flags, child, 0]));
+        }
+        glyph
+    }
+
+    fn within(glyphs: &[Vec<u8>], layers: &[u16]) -> bool {
+        let (head, loca, glyf) = truetype(glyphs);
+        let layers: Vec<_> = layers
+            .iter()
+            .map(|&glyph| ColorLayer { glyph, color: [0; 4] })
+            .collect();
+        outlines_within_limit(&head, &loca, &glyf, &layers)
+    }
+
+    #[test]
+    fn the_points_of_all_layers_together_are_bounded() {
+        // Each layer is charged one, and its points.
+        let quarter = (MAX_POINTS / 4 - 1) as u16;
+        let glyphs = [simple(quarter), simple(quarter + 1), Vec::new()];
+        assert!(within(&glyphs, &[0, 0, 0, 0]));
+        assert!(!within(&glyphs, &[0, 0, 0, 1]));
+        assert!(!within(&glyphs, &[0, 0, 0, 0, 2]));
+    }
+
+    #[test]
+    fn the_points_of_components_are_counted() {
+        let part = (MAX_POINTS / 4) as u16;
+        let glyphs = [simple(part), composite(&[0, 0, 0]), composite(&[0, 0, 0, 0])];
+        assert!(within(&glyphs, &[1]));
+        assert!(!within(&glyphs, &[2]));
+        assert!(!within(&glyphs, &[1, 1]));
+    }
+
+    #[test]
+    fn counting_ends_for_components_without_end() {
+        // A glyph made of itself, and one that doubles at each level without any point.
+        assert!(!within(&[composite(&[0])], &[0]));
+        let mut glyphs = vec![Vec::new()];
+        for level in 0..MAX_NESTING as u16 {
+            glyphs.push(composite(&[level, level]));
+        }
+        assert!(within(&glyphs, &[10]));
+        assert!(!within(&glyphs, &[MAX_NESTING as u16]));
+    }
+
+    #[test]
+    fn an_outline_that_cannot_be_read_is_not_within_the_limit() {
+        assert!(within(&[simple(4)], &[0]));
+        assert!(!within(&[simple(4)], &[1]));
+        assert!(!within(&[vec![0, 1]], &[0]));
     }
 
     #[test]

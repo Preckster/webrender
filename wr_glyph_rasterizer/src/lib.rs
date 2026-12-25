@@ -18,6 +18,7 @@
 ))]
 mod color_layers;
 mod gamma_lut;
+mod glyph_box;
 mod rasterizer;
 mod telemetry;
 mod types;

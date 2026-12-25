@@ -24,6 +24,7 @@ use core_text::font_descriptor::{kCTFontURLAttribute, kCTFontVariationAttribute}
 use core_text::font_manager;
 use euclid::default::Size2D;
 use crate::gamma_lut::{ColorLut, GammaLut};
+use crate::glyph_box;
 use crate::rasterizer::{FontInstance, FontTransform, GlyphKey};
 use crate::rasterizer::{GlyphFormat, GlyphRasterError, GlyphRasterResult, RasterizedGlyph};
 use crate::types::FastHashMap;
@@ -173,27 +174,35 @@ fn get_glyph_metrics(
 
     // First round out to pixel boundaries
     // CG Origin is bottom left
-    let mut left = bounds.origin.x.floor() as i32;
-    let mut bottom = bounds.origin.y.floor() as i32;
-    let mut right = (bounds.origin.x + bounds.size.width + x_offset).ceil() as i32;
-    let mut top = (bounds.origin.y + bounds.size.height + y_offset).ceil() as i32;
-
     // Expand the bounds by 1 pixel, to give CG room for anti-aliasing.
     // Note that this outset is to allow room for LCD smoothed glyphs. However, the correct outset
     // is not currently known, as CG dilates the outlines by some percentage.
     // This is taken from Skia.
-    left -= 1;
-    bottom -= 1;
-    right += 1;
-    top += 1;
+    let left = bounds.origin.x.floor() - 1.0;
+    let bottom = bounds.origin.y.floor() - 1.0;
+    let right = (bounds.origin.x + bounds.size.width + x_offset).ceil() + 1.0;
+    let top = (bounds.origin.y + bounds.size.height + y_offset).ceil() + 1.0;
 
-    let width = right - left;
-    let height = top - bottom;
+    // The font says how large the box is. A box above the limit, or so far from the origin that
+    // it does not fit the integers below, is given as empty: the glyph is left out.
+    if ![left, bottom, right, top].iter().all(|edge| edge.abs() < 1e9) ||
+        !glyph_box::within_limits((right - left) as i64, (top - bottom) as i64)
+    {
+        return GlyphMetrics {
+            rasterized_left: 0,
+            rasterized_width: 0,
+            rasterized_height: 0,
+            rasterized_ascent: 0,
+            rasterized_descent: 0,
+            advance: advance.width as f32,
+        };
+    }
+    let (left, bottom, right, top) = (left as i32, bottom as i32, right as i32, top as i32);
 
     GlyphMetrics {
         rasterized_left: left,
-        rasterized_width: width,
-        rasterized_height: height,
+        rasterized_width: right - left,
+        rasterized_height: top - bottom,
         rasterized_ascent: top,
         rasterized_descent: -bottom,
         advance: advance.width as f32,
