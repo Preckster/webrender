@@ -1787,6 +1787,26 @@ fn pack_glyph_variants_horizontal(variants: &[RasterizedGlyph]) -> RasterizedGly
     }
 }
 
+/// Whether a glyph is rasterized once for each subpixel offset. A bitmap or colour glyph is
+/// drawn at whole pixels (`SubpixelDirection::limit_by`), so only its first picture is shown.
+fn needs_variants(subpx_dir: SubpixelDirection, format: GlyphFormat) -> bool {
+    subpx_dir.limit_by(format) != SubpixelDirection::None
+}
+
+#[cfg(test)]
+#[test]
+fn only_outlines_are_rasterized_for_each_subpixel_offset() {
+    use self::GlyphFormat::*;
+    for &dir in &[SubpixelDirection::Horizontal, SubpixelDirection::Vertical] {
+        for &format in &[Alpha, TransformedAlpha, Subpixel, TransformedSubpixel] {
+            assert!(needs_variants(dir, format));
+        }
+        assert!(!needs_variants(dir, Bitmap));
+        assert!(!needs_variants(dir, ColorBitmap));
+    }
+    assert!(!needs_variants(SubpixelDirection::None, Alpha));
+}
+
 fn process_glyph(
     context: &mut FontContext,
     can_use_r8_format: bool,
@@ -1797,39 +1817,47 @@ fn process_glyph(
 
     let subpx_dir = key.subpixel_dir();
 
-    let result = if subpx_dir == SubpixelDirection::None {
+    // The first offset is zero: for a key without subpixel positions this is the key itself.
+    let first = if subpx_dir == SubpixelDirection::None {
         context.rasterize_glyph(&font, &key)
     } else {
-        let offsets = [
-            SubpixelOffset::Zero,
-            SubpixelOffset::Quarter,
-            SubpixelOffset::Half,
-            SubpixelOffset::ThreeQuarters,
-        ];
+        context.rasterize_glyph(&font, &GlyphKey::new(key.index(), DevicePoint::zero(), subpx_dir))
+    };
 
-        let mut variants = Vec::with_capacity(4);
-        for offset in &offsets {
-            let variant_key = GlyphKey::new(
-                key.index(),
-                match subpx_dir {
-                    SubpixelDirection::Horizontal => DevicePoint::new(offset.to_f32(), 0.0),
-                    SubpixelDirection::Vertical => DevicePoint::new(0.0, offset.to_f32()),
-                    SubpixelDirection::None => DevicePoint::zero(),
-                },
-                subpx_dir,
-            );
+    let result = match first {
+        Ok(first) if needs_variants(subpx_dir, first.format) => {
+            let offsets = [
+                SubpixelOffset::Quarter,
+                SubpixelOffset::Half,
+                SubpixelOffset::ThreeQuarters,
+            ];
 
-            match context.rasterize_glyph(&font, &variant_key) {
-                Ok(glyph) => variants.push(glyph),
-                Err(e) => return GlyphRasterJob {
-                    font: font,
-                    key: key.clone(),
-                    result: Err(e),
-                },
+            let mut variants = Vec::with_capacity(4);
+            variants.push(first);
+            for offset in &offsets {
+                let variant_key = GlyphKey::new(
+                    key.index(),
+                    match subpx_dir {
+                        SubpixelDirection::Horizontal => DevicePoint::new(offset.to_f32(), 0.0),
+                        SubpixelDirection::Vertical => DevicePoint::new(0.0, offset.to_f32()),
+                        SubpixelDirection::None => DevicePoint::zero(),
+                    },
+                    subpx_dir,
+                );
+
+                match context.rasterize_glyph(&font, &variant_key) {
+                    Ok(glyph) => variants.push(glyph),
+                    Err(e) => return GlyphRasterJob {
+                        font: font,
+                        key: key.clone(),
+                        result: Err(e),
+                    },
+                }
             }
-        }
 
-        Ok(pack_glyph_variants_horizontal(&variants))
+            Ok(pack_glyph_variants_horizontal(&variants))
+        }
+        other => other,
     };
 
     let mut job = GlyphRasterJob {

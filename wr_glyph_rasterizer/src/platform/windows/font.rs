@@ -3,8 +3,10 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 use api::{FontInstanceFlags, FontKey, FontRenderMode, FontVariation};
-use api::{ColorU, FontTemplate, GlyphDimensions, NativeFontHandle};
-use crate::gamma_lut::{ColorLut, GammaLut};
+use api::{FontTemplate, GlyphDimensions, NativeFontHandle};
+use crate::color_layers::{color_layers, draws_color_layers, extent, preblend_color, prepared_color};
+use crate::color_layers::{outlines_within_limit, Bounds, ColorLayer, Coverage, Extent};
+use crate::gamma_lut::GammaLut;
 use crate::glyph_box;
 use crate::rasterizer::{FontInstance, FontTransform, GlyphKey};
 use crate::rasterizer::{GlyphFormat, GlyphRasterError, GlyphRasterResult, RasterizedGlyph};
@@ -72,8 +74,21 @@ struct FontFace {
     face: dwrote::FontFace,
 }
 
+/// What colour glyphs are read from.
+struct ColorData {
+    colr: Vec<u8>,
+    cpal: Vec<u8>,
+    /// `head`, `loca` and `glyf`, by which the points of the layers are counted. `None` for a
+    /// font with `CFF` outlines, which are not counted: its glyphs are drawn as outlines.
+    truetype: Option<(Vec<u8>, Vec<u8>, Vec<u8>)>,
+}
+
+type ColorTables = Arc<ColorData>;
+
 pub struct FontContext {
     fonts: FastHashMap<FontKey, FontFace>,
+    // Filled when a font is first rasterized; `None` for a font without both tables.
+    color_tables: FastHashMap<FontKey, Option<ColorTables>>,
     variations: FastHashMap<(FontKey, dwrote::DWRITE_FONT_SIMULATIONS, Vec<FontVariation>), dwrote::FontFace>,
     gamma_luts: FastHashMap<(u16, u8), GammaLut>,
 }
@@ -149,6 +164,7 @@ impl FontContext {
     pub fn new() -> FontContext {
         FontContext {
             fonts: FastHashMap::default(),
+            color_tables: FastHashMap::default(),
             variations: FastHashMap::default(),
             gamma_luts: FastHashMap::default(),
         }
@@ -232,6 +248,7 @@ impl FontContext {
     pub fn delete_font(&mut self, font_key: &FontKey) {
         if let Some(face) = self.fonts.remove(font_key) {
             self.variations.retain(|k, _| k.0 != *font_key);
+            self.color_tables.remove(font_key);
             // Check if this was a cached font.
             if let Some(key) = face.cached {
                 let mut cache = FONT_CACHE.lock().unwrap();
@@ -315,13 +332,13 @@ impl FontContext {
     fn create_glyph_analysis(
         &mut self,
         font: &FontInstance,
-        key: &GlyphKey,
+        glyph_index: u32,
         size: f32,
         transform: Option<dwrote::DWRITE_MATRIX>,
         bitmaps: bool,
     ) -> Result<(dwrote::GlyphRunAnalysis, dwrote::DWRITE_TEXTURE_TYPE, dwrote::RECT), dwrote::HRESULT> {
         let face = self.get_font_face(font);
-        let glyph = key.index() as u16;
+        let glyph = glyph_index as u16;
         let advance = 0.0f32;
         let offset = dwrote::GlyphOffset {
             advanceOffset: 0.0,
@@ -407,8 +424,12 @@ impl FontContext {
         font: &FontInstance,
         key: &GlyphKey,
     ) -> Option<GlyphDimensions> {
-        let (size, x_scale, y_scale, bitmaps, transform) = Self::get_glyph_parameters(font, key);
-        let (_, _, bounds) = self.create_glyph_analysis(font, key, size, transform, bitmaps).ok()?;
+        let has_color_tables = self.color_tables(font.font_key).is_some();
+        let (size, x_scale, y_scale, bitmaps, transform) =
+            Self::get_glyph_parameters(font, key, has_color_tables);
+        let (_, _, bounds) = self
+            .create_glyph_analysis(font, key.index(), size, transform, bitmaps)
+            .ok()?;
 
         let width = (bounds.right - bounds.left) as i32;
         let height = (bounds.bottom - bounds.top) as i32;
@@ -526,27 +547,21 @@ impl FontContext {
     }
 
     pub fn prepare_font(font: &mut FontInstance) {
-        match font.render_mode {
-            FontRenderMode::Mono => {
-                // In mono mode the color of the font is irrelevant.
-                font.color = ColorU::new(255, 255, 255, 255);
-                // Subpixel positioning is disabled in mono mode.
-                font.disable_subpixel_position();
-            }
-            FontRenderMode::Alpha => {
-                font.color = font.color.luminance_color().quantize();
-            }
-            FontRenderMode::Subpixel => {
-                font.color = font.color.quantize();
-            }
+        font.color = prepared_color(font.render_mode, font.flags, font.color);
+        if font.render_mode == FontRenderMode::Mono {
+            // Subpixel positioning is disabled in mono mode.
+            font.disable_subpixel_position();
         }
     }
 
-    fn get_glyph_parameters(font: &FontInstance, key: &GlyphKey)
+    fn get_glyph_parameters(font: &FontInstance, key: &GlyphKey, has_color_tables: bool)
                             -> (f32, f64, f64, bool, Option<dwrote::DWRITE_MATRIX>) {
         let (x_scale, y_scale) = font.transform.compute_scale().unwrap_or((1.0, 1.0));
         let scaled_size = font.size.to_f64_px() * y_scale;
-        let bitmaps = is_bitmap_font(font);
+        // On a font with layered colour glyphs the `EMBEDDED_BITMAPS` flag only says that
+        // WebRender must leave rotations and skews to the shader (`has_bitmap_strikes` in
+        // `text_run.rs`). Its other glyphs stay ordinary outlines.
+        let bitmaps = is_bitmap_font(font) && !has_color_tables;
         let (mut shape, (mut x_offset, mut y_offset)) = if bitmaps {
             (FontTransform::identity(), (0.0, 0.0))
         } else {
@@ -591,10 +606,142 @@ impl FontContext {
     pub fn end_rasterize(_font: &FontInstance) {
     }
 
+    fn color_tables(&mut self, font_key: FontKey) -> Option<ColorTables> {
+        let fonts = &self.fonts;
+        self.color_tables
+            .entry(font_key)
+            .or_insert_with(|| {
+                let face = &fonts.get(&font_key)?.face;
+                // DirectWrite wants the bytes of a tag in reverse order.
+                let table = |tag: &[u8; 4]| face.font_table(u32::from_le_bytes(*tag)).ok().flatten();
+                let (colr, cpal) = (table(b"COLR")?, table(b"CPAL")?);
+                let truetype = if table(b"CFF ").is_some() || table(b"CFF2").is_some() {
+                    None
+                } else {
+                    (|| Some((table(b"head")?, table(b"loca")?, table(b"glyf")?)))()
+                };
+                Some(Arc::new(ColorData { colr, cpal, truetype }))
+            })
+            .clone()
+    }
+
+    /// A colour glyph made of layers: the outline of each, in its colour, on the ones before.
+    /// `Ok(None)` if the glyph is to be drawn as its outline instead: it is above a limit, or
+    /// DirectWrite refuses one of its layers.
+    fn rasterize_color_glyph(
+        &mut self,
+        font: &FontInstance,
+        key: &GlyphKey,
+        layers: &[ColorLayer],
+    ) -> Result<Option<RasterizedGlyph>, GlyphRasterError> {
+        let (size, _, _, _, mut transform) = Self::get_glyph_parameters(font, key, true);
+        // A colour glyph is drawn at whole pixels (`SubpixelDirection::limit_by`).
+        if let Some(matrix) = transform.as_mut() {
+            let (x, y) = font.get_subpx_offset(key);
+            matrix.dx -= x as f32;
+            matrix.dy -= y as f32;
+        }
+        // First only the boxes: nothing is allocated for a layer before all of them are known
+        // to be within the limits. An analysis is not kept, it may hold memory of its own.
+        let mut boxes = Vec::with_capacity(layers.len());
+        for layer in layers {
+            let glyph = u32::from(layer.glyph);
+            match self.create_glyph_analysis(font, glyph, size, transform, false) {
+                Ok((_, _, rect)) => boxes.push(Bounds {
+                    left: rect.left,
+                    top: rect.top,
+                    right: rect.right,
+                    bottom: rect.bottom,
+                }),
+                Err(_) => return Ok(None),
+            }
+        }
+        let canvas = match extent(&boxes) {
+            Extent::Canvas(canvas) => canvas,
+            // As for any glyph that covers nothing.
+            Extent::Empty => return Err(GlyphRasterError::LoadFailed),
+            Extent::TooLarge => return Ok(None),
+        };
+        let padding = if font.use_texture_padding() { 1 } else { 0 };
+        let mut bytes = canvas.pixels(padding);
+        for (layer, checked) in layers.iter().zip(&boxes) {
+            if checked.right <= checked.left || checked.bottom <= checked.top {
+                continue;
+            }
+            let glyph = u32::from(layer.glyph);
+            let (analysis, texture_type, bounds) =
+                match self.create_glyph_analysis(font, glyph, size, transform, false) {
+                    Ok(analysis) => analysis,
+                    Err(_) => return Ok(None),
+                };
+            // The box that `create_alpha_texture` sizes its buffer by is the checked one.
+            if (bounds.left, bounds.top, bounds.right, bounds.bottom) !=
+                (checked.left, checked.top, checked.right, checked.bottom)
+            {
+                return Ok(None);
+            }
+            let pixels = match analysis.create_alpha_texture(texture_type, bounds) {
+                Ok(pixels) => pixels,
+                Err(_) => return Ok(None),
+            };
+            let alpha = if texture_type == dwrote::DWRITE_TEXTURE_ALIASED_1x1 {
+                pixels
+            } else {
+                // As for grey text, the green channel.
+                pixels.chunks_exact(3).map(|pixel| pixel[1]).collect()
+            };
+            let coverage = Coverage {
+                left: bounds.left,
+                top: bounds.top,
+                width: (bounds.right - bounds.left) as usize,
+                height: (bounds.bottom - bounds.top) as usize,
+                alpha,
+            };
+            if canvas.lay(&mut bytes, padding, &coverage, layer.color).is_none() {
+                return Ok(None);
+            }
+        }
+        let padding = padding as i32;
+        Ok(Some(RasterizedGlyph {
+            left: (canvas.left - padding) as f32,
+            top: (-canvas.top + padding) as f32,
+            width: canvas.width as i32 + padding * 2,
+            height: canvas.height as i32 + padding * 2,
+            scale: 1.0,
+            format: GlyphFormat::ColorBitmap,
+            bytes,
+            is_packed_glyph: false,
+        }))
+    }
+
     pub fn rasterize_glyph(&mut self, font: &FontInstance, key: &GlyphKey) -> GlyphRasterResult {
-        let (size, x_scale, y_scale, bitmaps, transform) = Self::get_glyph_parameters(font, key);
-        let (analysis, texture_type, bounds) = self.create_glyph_analysis(font, key, size, transform, bitmaps)
-                                                   .or(Err(GlyphRasterError::LoadFailed))?;
+        let tables = self.color_tables(font.font_key);
+        if draws_color_layers(font.render_mode, font.flags) {
+            let layers = tables.as_ref().and_then(|tables| {
+                let color = font.color;
+                color_layers(
+                    &tables.colr,
+                    &tables.cpal,
+                    key.index() as u16,
+                    [color.r, color.g, color.b, 255],
+                )
+                .filter(|layers| {
+                    tables.truetype.as_ref().map_or(false, |(head, loca, glyf)| {
+                        outlines_within_limit(head, loca, glyf, layers)
+                    })
+                })
+            });
+            if let Some(layers) = layers {
+                if let Some(glyph) = self.rasterize_color_glyph(font, key, &layers)? {
+                    return Ok(glyph);
+                }
+            }
+        }
+        let (size, x_scale, y_scale, bitmaps, transform) =
+            Self::get_glyph_parameters(font, key, tables.is_some());
+        let (analysis, texture_type, bounds) = self
+            .create_glyph_analysis(font, key.index(), size, transform, bitmaps)
+            .or(Err(GlyphRasterError::LoadFailed))?;
         let mut width = (bounds.right - bounds.left) as i32;
         let height = (bounds.bottom - bounds.top) as i32;
         // Alpha texture bounds can sometimes return an empty rect
@@ -646,10 +793,16 @@ impl FontContext {
                     gamma as f32 / 100.0,
                     gamma as f32 / 100.0,
                 ));
-        if is_subpixel {
-            gamma_lut.preblend_scaled(&mut bgra_pixels, font.color, cleartype_level);
+        // Such a font keeps the real colour of the text (`prepared_color`).
+        let color = if font.flags.contains(FontInstanceFlags::EMBEDDED_BITMAPS) {
+            preblend_color(font.render_mode, font.color)
         } else {
-            gamma_lut.preblend(&mut bgra_pixels, font.color);
+            font.color
+        };
+        if is_subpixel {
+            gamma_lut.preblend_scaled(&mut bgra_pixels, color, cleartype_level);
+        } else {
+            gamma_lut.preblend(&mut bgra_pixels, color);
         }
 
         let format = if bitmaps {
