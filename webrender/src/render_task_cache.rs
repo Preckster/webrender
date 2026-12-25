@@ -8,6 +8,7 @@ use api::units::*;
 use crate::border::BorderSegmentCacheKey;
 use crate::box_shadow::BoxShadowCacheKey;
 use crate::device::TextureFilter;
+use crate::drawable_size::finite_scale;
 use crate::freelist::{FreeList, FreeListHandle, WeakFreeListHandle};
 use crate::internal_types::FastHashMap;
 use crate::prim_store::image::ImageCacheKey;
@@ -380,6 +381,7 @@ impl RenderTaskCache {
 // Note: zero-square tasks are prohibited in WR task graph, so
 // we ensure each dimension to be at least the length of 1 after rounding.
 pub fn to_cache_size(size: LayoutSize, device_pixel_scale: &mut Scale<f32, LayoutPixel, DevicePixel>) -> DeviceIntSize {
+    *device_pixel_scale = finite_scale(size, *device_pixel_scale, MAX_CACHE_TASK_SIZE);
     let mut device_size = (size * *device_pixel_scale).round();
 
     if device_size.width > MAX_CACHE_TASK_SIZE || device_size.height > MAX_CACHE_TASK_SIZE {

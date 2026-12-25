@@ -7,6 +7,7 @@ use api::{ExternalScrollId, PipelineId, PropertyBinding, PropertyBindingId, Refe
 use api::{APZScrollGeneration, HasScrollLinkedEffect, SampledScrollOffset};
 use api::{TransformStyle, StickyOffsetBounds};
 use api::units::*;
+use crate::drawable_size::is_finite_transform;
 use crate::spatial_tree::{CoordinateSystem, SpatialNodeIndex, TransformUpdateState};
 use crate::spatial_tree::CoordinateSystemId;
 use euclid::{Vector2D, SideOffsets2D};
@@ -427,6 +428,10 @@ impl SpatialNode {
                                 );
                             }
                             cs_scale_offset = maybe_snapped.then(&state.coordinate_system_relative_scale_offset);
+                            // Nothing can be drawn at such a scale or place.
+                            self.invertible = is_finite_transform(
+                                &cs_scale_offset.to_transform::<LayoutPixel, LayoutPixel>(),
+                            );
                         }
                         None => reset_cs_id = true,
                     }
@@ -447,7 +452,8 @@ impl SpatialNode {
                         }
                         let world_transform = cur_transform.then(&parent_system.world_transform);
                         let determinant = world_transform.determinant();
-                        self.invertible = determinant != 0.0 && !determinant.is_nan();
+                        self.invertible = determinant != 0.0 && !determinant.is_nan() &&
+                            is_finite_transform(&world_transform);
 
                         CoordinateSystem {
                             transform,

@@ -11,6 +11,12 @@
 
 #![allow(unknown_lints, mismatched_lifetime_syntaxes)]
 
+// The layers of colour glyphs, for the DirectWrite rasteriser; its tests run on Linux too.
+#[cfg(any(
+    target_os = "windows",
+    all(test, unix, not(any(target_os = "macos", target_os = "ios")))
+))]
+mod color_layers;
 mod gamma_lut;
 mod rasterizer;
 mod telemetry;
