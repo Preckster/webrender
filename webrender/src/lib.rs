@@ -129,6 +129,8 @@ mod segment;
 mod spatial_node;
 #[cfg(test)]
 mod esr153_december_tests;
+#[cfg(all(test, unix, not(any(target_os = "macos", target_os = "ios"))))]
+mod glyph_state_tests;
 #[cfg(test)]
 mod gradient_gaps_tests;
 #[cfg(test)]

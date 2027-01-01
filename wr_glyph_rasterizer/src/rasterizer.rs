@@ -1646,6 +1646,14 @@ impl GlyphRasterizer {
             .get_glyph_index(font_key, ch)
     }
 
+    /// How many hinting instances the workers keep, for tests.
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
+    pub fn hinting_instance_count(&self) -> usize {
+        (0 .. self.font_contexts.num_worker_contexts())
+            .map(|i| self.font_contexts.lock_context(i).hinting_instance_count())
+            .sum()
+    }
+
     fn remove_dead_fonts(&mut self) {
         if self.fonts_to_remove.is_empty() && self.font_instances_to_remove.is_empty() {
             return
