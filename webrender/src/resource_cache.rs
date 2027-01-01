@@ -599,6 +599,11 @@ impl ResourceCache {
         )
     }
 
+    #[cfg(all(test, unix, not(any(target_os = "macos", target_os = "ios"))))]
+    pub fn hinting_instance_count(&self) -> usize {
+        self.glyph_rasterizer.hinting_instance_count()
+    }
+
     pub fn max_texture_size(&self) -> i32 {
         self.texture_cache.max_texture_size()
     }
@@ -963,6 +968,9 @@ impl ResourceCache {
 
     pub fn delete_font_instance(&mut self, instance_key: FontInstanceKey) {
         self.resources.fonts.instances.delete_font_instance(instance_key);
+        // Its glyphs and what the rasteriser keeps for it are of no more use. Without this the
+        // rasteriser was only told once the texture cache had dropped the last of its glyphs.
+        self.cached_glyphs.delete_font_instances(&[instance_key], &mut self.glyph_rasterizer);
     }
 
     pub fn get_font_instance(&self, instance_key: FontInstanceKey) -> Option<Arc<BaseFontInstance>> {

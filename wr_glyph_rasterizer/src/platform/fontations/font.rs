@@ -381,8 +381,8 @@ trait RasterContext {
 
 pub struct FontContext {
     font_cache: FastHashMap<FontKey, CachedFont>,
-    hinting_instance_cache: FastHashMap<(FontInstanceKey, u32, u32), Option<HintingInstance>>,
-    location_cache: FastHashMap<FontInstanceKey, Location>,
+    hinting_instance_cache: FastHashMap<(FontKey, FontInstanceKey, u32, u32), Option<HintingInstance>>,
+    location_cache: FastHashMap<(FontKey, FontInstanceKey), Location>,
     gamma_luts: FastHashMap<(i16, i16), GammaLut>,
     // Scratch state reused between glyphs to avoid per-glyph allocations.
     render_context: RenderContext,
@@ -475,8 +475,8 @@ impl FontContext {
     }
     pub fn delete_font_instance(&mut self, instance: &FontInstance) {
         self.hinting_instance_cache
-            .retain(|(key, ..), _| *key != instance.base.instance_key);
-        self.location_cache.remove(&instance.base.instance_key);
+            .retain(|(_, key, ..), _| *key != instance.base.instance_key);
+        self.location_cache.retain(|(_, key), _| *key != instance.base.instance_key);
     }
 
     pub fn add_raw_font(&mut self, font_key: &FontKey, bytes: Arc<Vec<u8>>, index: u32) {
@@ -498,6 +498,16 @@ impl FontContext {
     }
     pub fn delete_font(&mut self, font_key: &FontKey) {
         self.font_cache.remove(font_key);
+        // Also what the instances of the font left here: a hinting instance of the automatic
+        // hinter holds a table for every glyph of the font, and the glyph cache, which tells
+        // the rasteriser of an instance that is gone, forgets the font's instances silently.
+        self.hinting_instance_cache.retain(|(key, ..), _| key != font_key);
+        self.location_cache.retain(|(key, _), _| key != font_key);
+    }
+
+    /// The instances that a hinting instance is kept for.
+    pub fn hinting_instance_count(&self) -> usize {
+        self.hinting_instance_cache.len()
     }
 
     /// Whether the font described by `template` has embedded bitmap strikes
@@ -535,12 +545,12 @@ impl FontContext {
     /// Variations are fixed per instance key, so the location only needs to
     /// be computed once.
     fn instance_location<'a>(
-        location_cache: &'a mut FastHashMap<FontInstanceKey, Location>,
+        location_cache: &'a mut FastHashMap<(FontKey, FontInstanceKey), Location>,
         parsed: &ParsedFont,
         font_instance: &FontInstance,
     ) -> &'a Location {
         location_cache
-            .entry(font_instance.base.instance_key)
+            .entry((font_instance.font_key, font_instance.base.instance_key))
             .or_insert_with(|| {
                 parsed.font_ref.axes().location(
                     font_instance
@@ -622,6 +632,7 @@ impl FontContext {
             Some((options, options_tag)) => self
                 .hinting_instance_cache
                 .entry((
+                    font_instance.font_key,
                     font_instance.base.instance_key,
                     font_size.to_bits(),
                     options_tag,
