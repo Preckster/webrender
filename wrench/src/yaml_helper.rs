@@ -125,7 +125,8 @@ define_string_enum!(
         Saturation = "saturation",
         Color = "color",
         Luminosity = "luminosity",
-        PlusLighter = "plus-lighter"
+        PlusLighter = "plus-lighter",
+        DestinationIn = "destination-in"
     ]
 );
 

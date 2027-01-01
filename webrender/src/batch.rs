@@ -714,7 +714,8 @@ impl AlphaBatchBuilder {
             BlendMode::MultiplyDualSource |
             BlendMode::Screen |
             BlendMode::Exclusion |
-            BlendMode::PlusLighter => {
+            BlendMode::PlusLighter |
+            BlendMode::DestinationIn => {
                 self.alpha_batch_list
                     .set_params_and_get_batch(key, features, bounding_rect, z_id)
             }

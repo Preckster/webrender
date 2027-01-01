@@ -1171,6 +1171,7 @@ pub enum PictureCompositeKey {
     Color,
     Luminosity,
     PlusLighter,
+    DestinationIn,
 }
 
 impl From<Option<PictureCompositeMode>> for PictureCompositeKey {
@@ -1195,6 +1196,7 @@ impl From<Option<PictureCompositeMode>> for PictureCompositeKey {
                     MixBlendMode::Color => PictureCompositeKey::Color,
                     MixBlendMode::Luminosity => PictureCompositeKey::Luminosity,
                     MixBlendMode::PlusLighter => PictureCompositeKey::PlusLighter,
+                    MixBlendMode::DestinationIn => PictureCompositeKey::DestinationIn,
                 }
             }
             Some(PictureCompositeMode::Filter(op)) => {

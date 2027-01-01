@@ -645,6 +645,7 @@ pub enum BlendMode {
     Screen,
     Exclusion,
     PlusLighter,
+    DestinationIn,
 }
 
 impl BlendMode {
@@ -661,6 +662,8 @@ impl BlendMode {
         // care must be taken to output alpha As + Ad*(1-As) regardless of what
         // the RGB output is to comply with the mix-blend-mode spec.
         Some(match mode {
+            // Only simple blending does this; the advanced modes have no equivalent.
+            MixBlendMode::DestinationIn => BlendMode::DestinationIn,
             // If we have coherent advanced blend, just use that.
             _ if advanced_blend && coherent => BlendMode::Advanced(mode),
             // Screen can be implemented as Cs + Cd - Cs*Cd => Cs + Cd*(1-Cs)
@@ -3075,6 +3078,9 @@ impl Renderer {
                         }
                         BlendMode::PlusLighter => {
                             self.device.set_blend_mode_plus_lighter();
+                        }
+                        BlendMode::DestinationIn => {
+                            self.device.set_blend_mode_destination_in();
                         }
                     }
                     prev_blend_mode = batch.key.blend_mode;
