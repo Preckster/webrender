@@ -2715,7 +2715,11 @@ impl TileCacheInstance {
                 self.spatial_node_index,
             );
 
-            let is_suitable_backdrop = same_coord_system && on_picture_surface;
+            // A surface that is cut is transparent where the cut took it away, whatever
+            // was painted on it before. That holds for the tile itself, too.
+            let is_suitable_backdrop = same_coord_system &&
+                on_picture_surface &&
+                !surfaces[prim_surface_index.0].is_cut;
 
             if sub_slice_index == 0 &&
                is_suitable_backdrop &&
