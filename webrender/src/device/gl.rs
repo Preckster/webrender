@@ -4044,6 +4044,13 @@ impl Device {
         );
     }
 
+    pub fn set_blend_mode_destination_in(&mut self) {
+        self.set_blend_factors(
+            (gl::ZERO, gl::SRC_ALPHA),
+            (gl::ZERO, gl::SRC_ALPHA),
+        );
+    }
+
     pub fn set_blend_mode_multiply(&mut self) {
         self.set_blend_factors(
             (gl::ZERO, gl::SRC_COLOR),
@@ -4126,6 +4133,9 @@ impl Device {
             },
             MixBlendMode::PlusLighter => {
                 return self.set_blend_mode_plus_lighter();
+            },
+            MixBlendMode::DestinationIn => {
+                return self.set_blend_mode_destination_in();
             },
             MixBlendMode::Multiply => gl::MULTIPLY_KHR,
             MixBlendMode::Screen => gl::SCREEN_KHR,

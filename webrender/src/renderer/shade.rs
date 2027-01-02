@@ -413,6 +413,7 @@ impl BrushShader {
             BlendMode::PremultipliedDestOut |
             BlendMode::Screen |
             BlendMode::PlusLighter |
+            BlendMode::DestinationIn |
             BlendMode::Exclusion => {
                 if features.contains(BatchFeatures::ALPHA_PASS) {
                     self.alpha

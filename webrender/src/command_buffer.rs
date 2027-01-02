@@ -208,7 +208,8 @@ fn encode_blend_mode(blend_mode: BlendMode) -> u32 {
         BlendMode::Screen => 6,
         BlendMode::Exclusion => 7,
         BlendMode::PlusLighter => 8,
-        BlendMode::Advanced(mode) => 9 + mode as u32,
+        BlendMode::DestinationIn => 9,
+        BlendMode::Advanced(mode) => 10 + mode as u32,
     }
 }
 
@@ -223,7 +224,8 @@ fn decode_blend_mode(val: u32) -> BlendMode {
         6 => BlendMode::Screen,
         7 => BlendMode::Exclusion,
         8 => BlendMode::PlusLighter,
-        _ => BlendMode::Advanced(unsafe { std::mem::transmute::<u8, MixBlendMode>((val - 9) as u8) }),
+        9 => BlendMode::DestinationIn,
+        _ => BlendMode::Advanced(unsafe { std::mem::transmute::<u8, MixBlendMode>((val - 10) as u8) }),
     }
 }
 
@@ -513,5 +515,32 @@ impl CommandBufferList {
 
     pub fn get_mut(&mut self, index: CommandBufferIndex) -> &mut CommandBuffer {
         &mut self.cmd_buffers[index.0 as usize]
+    }
+}
+
+#[cfg(test)]
+mod blend_mode_tests {
+    use super::*;
+
+    #[test]
+    fn every_blend_mode_survives_its_encoding() {
+        for mode in [
+            BlendMode::PlusLighter,
+            BlendMode::DestinationIn,
+            BlendMode::Advanced(MixBlendMode::Normal),
+            BlendMode::Advanced(MixBlendMode::DestinationIn),
+        ] {
+            assert_eq!(decode_blend_mode(encode_blend_mode(mode)), mode);
+        }
+    }
+
+    #[test]
+    fn destination_in_is_drawn_by_blending_alone() {
+        for advanced in [false, true] {
+            assert_eq!(
+                BlendMode::from_mix_blend_mode(MixBlendMode::DestinationIn, advanced, advanced, false),
+                Some(BlendMode::DestinationIn)
+            );
+        }
     }
 }

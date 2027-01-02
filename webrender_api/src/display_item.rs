@@ -989,6 +989,9 @@ pub enum MixBlendMode {
     Color = 14,
     Luminosity = 15,
     PlusLighter = 16,
+    /// Keeps of the backdrop what this context covers: `backdrop * alpha`.
+    /// Nothing outside the bounds of this context is changed.
+    DestinationIn = 17,
 }
 
 #[repr(C)]
