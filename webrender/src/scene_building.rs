@@ -4534,6 +4534,12 @@ impl FlattenedStackingContext {
 
         // If a mix-blend is active, we'll need to apply it in most cases
         if composite_ops.mix_blend_mode.is_some() {
+            // `DestinationIn` over an empty backdrop gives nothing, not the
+            // source, so it may never be skipped.
+            if composite_ops.mix_blend_mode == Some(MixBlendMode::DestinationIn) {
+                return false;
+            }
+
             match parent {
                 Some(ref parent) => {
                     // However, if the parent stacking context is empty, then the mix-blend
