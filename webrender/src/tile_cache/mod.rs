@@ -2697,7 +2697,7 @@ impl TileCacheInstance {
                         // than `backdrop_candidate.opaque_rect`. The former is in the
                         // local space of the surface, the latter is in the local space
                         // of the top level tile-cache.
-                        surface.is_opaque = true;
+                        surface.is_opaque = !surface.is_cut;
                     }
                 }
             }

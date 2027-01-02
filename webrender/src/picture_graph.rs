@@ -2,7 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+use api::MixBlendMode;
 use crate::frame_builder::FrameBuildingContext;
+use crate::picture_composite_mode::PictureCompositeMode;
 use crate::internal_types::FastHashMap;
 use crate::prim_store::PictureIndex;
 use crate::picture::{PictureInstance, SurfaceIndex, SurfaceInfo};
@@ -116,6 +118,11 @@ impl PictureGraph {
                 ) {
                     Some(surface_index) => {
                         info.surface_index = Some(surface_index);
+                        if let (Some(parent), Some(PictureCompositeMode::MixBlend(MixBlendMode::DestinationIn))) =
+                            (parent_surface_index, &pictures[pic_index.0].composite_mode)
+                        {
+                            surfaces[parent.0].is_cut = true;
+                        }
                     }
                     None => {
                         info.surface_index = Some(parent_surface_index.unwrap());

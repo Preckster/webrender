@@ -100,6 +100,9 @@ pub struct SurfaceInfo {
     pub local_scale: (f32, f32),
     /// If true, we know this surface is completely opaque.
     pub is_opaque: bool,
+    /// If true, a child is composited with `DestinationIn`, which makes pixels of this
+    /// surface transparent again, so it is never opaque.
+    pub is_cut: bool,
     /// If true, allow snapping on this and child surfaces
     pub allow_snapping: bool,
     /// If true, the scissor rect must be set when drawing this surface
@@ -141,6 +144,7 @@ impl SurfaceInfo {
             unclipped_local_rect: PictureRect::zero(),
             clipped_local_rect: PictureRect::zero(),
             is_opaque: false,
+            is_cut: false,
             clipping_rect: PictureRect::zero(),
             map_local_to_picture,
             raster_spatial_node_index,
